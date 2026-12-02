@@ -730,6 +730,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 	 * what the first left in the status registers for its own) */
 	static unsigned boots;
 	uint64_t said = 0;
+	unsigned retries = 0;
 
 	phase = mhi_boot_begin(&boot, 0, seg_pa[0], MIN(SEGMENT, size), table_pa,
 	    entries * (uint32_t)sizeof(MhiBhieEntry), 0x5eed + 0x111 * boots++);
@@ -754,6 +755,12 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 			since = uptime_ms();
 		} else if (uptime_ms() - since > PHASE_LIMIT_MS) {
 			phase = mhi_boot_timeout(&boot);
+		} else if (boots > 1 && phase == MhiImageLoading && uptime_ms() - since > 2000 && retries < 4) {
+			/* a second boot whose boot loader has not taken the image: its doorbell rung again */
+			retries++;
+			phase = mhi_boot_retry_image(&boot);
+			since = uptime_ms();
+			printf("pcie: step 7: (boot %u) the image asked for again (%u), sequence %#x\n", boots, retries, boot.seq);
 		}
 		if (boots > 1 && uptime_ms() - start >= said + 1000) {
 			said = uptime_ms() - start;

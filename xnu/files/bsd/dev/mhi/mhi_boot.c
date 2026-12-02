@@ -131,6 +131,13 @@ uint32_t mhi_boot_contexts_done(MhiBoot *m)
     return mhi_boot_step(m);
 }
 
+/* The image asked for again, with the next sequence number (a doorbell the boot loader may not have been ready for) */
+uint32_t mhi_boot_retry_image(MhiBoot *m)
+{
+    if (m->phase != MhiImageLoading) return m->phase;
+    return start_image(m);
+}
+
 uint32_t mhi_boot_timeout(MhiBoot *m)
 {
     if (m->phase == MhiIdle || m->phase == MhiDone || m->phase == MhiFailed) return m->phase;

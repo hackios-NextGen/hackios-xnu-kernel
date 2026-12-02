@@ -81,6 +81,7 @@ uint32_t mhi_boot_step(MhiBoot *m);
 uint32_t mhi_boot_contexts_done(MhiBoot *m);
 /* The owner's deadline for the current phase passed. */
 uint32_t mhi_boot_timeout(MhiBoot *m);
+uint32_t mhi_boot_retry_image(MhiBoot *m);
 /* Fills a BHIe table for an image of image_size bytes cut in segments of segment_size placed at addresses[]; returns the number of
  * entries, or 0 when count is too small. */
 uint32_t mhi_bhie_table(MhiBhieEntry *table, uint32_t count, const uint64_t *addresses, uint32_t image_size, uint32_t segment_size);
