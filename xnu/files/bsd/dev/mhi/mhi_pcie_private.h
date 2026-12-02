@@ -26,6 +26,7 @@ void mhi_pcie_pause(const char *what);
 bool mhi_pcie_power_up(const struct mhi_pcie_windows *windows);
 bool mhi_pcie_firmware(const struct mhi_pcie_card *card);
 bool mhi_pcie_ipcr(void);
+void mhi_pcie_ipcr_stop(void);                  /* before a second boot of the firmware */
 void *mhi_pcie_dma_alloc(uint64_t bytes, uint64_t *pa);
 void mhi_pcie_wlfw(void);
 void mhi_pcie_wake(void);
@@ -36,6 +37,7 @@ void annibale_bt_ios_early(void);
 /* step 10: the card for the Wi-Fi driver (annibale_lx.c), set up by mhi_pcie.c when pcie=10 starts it */
 bool mhi_pcie_radio(void);                                      /* the driver runs on the card */
 int mhi_pcie_radio_boot(void);                                  /* its firmware to mission mode, QRTR up: 0 or an errno */
+int mhi_pcie_radio_reboot(void);                                /* ... again, after a reset of the card: 0 or an errno */
 void *mhi_pcie_radio_memory(uint64_t bytes, uint64_t *pa);      /* pages below 4 GB, the card's address = pa */
 bool mhi_pcie_radio_registers(uint64_t *pa, uint64_t *size);    /* BAR0 */
 const uint8_t *mhi_pcie_radio_file(const char *name, uint64_t *size);   /* by Linux's name for it */

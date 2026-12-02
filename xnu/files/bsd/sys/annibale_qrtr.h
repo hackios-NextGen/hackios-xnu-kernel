@@ -55,6 +55,7 @@ extern const struct annibale_qrtr_ops annibale_qrtr;
 void annibale_qrtr_attach(int (*send)(const void *data, uint32_t length));
 void annibale_qrtr_input(const void *data, uint32_t length);
 void annibale_qrtr_fresh(void);
+void annibale_qrtr_node_gone(uint32_t node);    /* its processor was reset: its servers are gone (as on BYE) */
 
 struct annibale_qrtr_counts {
 	uint32_t peer;                          /* the other side's node, 0 before it has sent anything */

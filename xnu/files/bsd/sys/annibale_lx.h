@@ -58,6 +58,8 @@ unsigned lx_os_option(const char *name);
 int	 lx_os_firmware(const char *name, const void **data, unsigned long *size);
 /* the processor that runs the radio's firmware: started, and up when this returns; 0 or an errno */
 int	 lx_os_rproc_boot(void);
+/* ... reset and started again (its firmware anew, the driver's memory for it kept): 0 or an errno */
+int	 lx_os_rproc_reboot(void);
 /* how many QMI messages with this id (below 0x80) have come that the driver has no handler for */
 unsigned lx_os_qmi_unhandled(unsigned message);
 /* the radio's own address (six bytes), if the machine has one for it: 1, or 0 and nothing written */

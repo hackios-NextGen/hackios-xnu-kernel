@@ -978,6 +978,25 @@ mhi_pcie_radio_boot(void)
 	return 0;
 }
 
+/*
+ * The card reset and its firmware booted again, for the driver's cold-boot calibration (wifi/lx/ath12k/lx_pci.c):
+ * Android's cnss2 powers the chip down and up between the calibration and the mission. Step 7 pulses the SoC's
+ * global reset before it downloads the firmware; the memory of the first boot is left as it is.
+ */
+int
+mhi_pcie_radio_reboot(void)
+{
+	if (!mhi_pcie_radio()) {
+		return ENXIO;
+	}
+	mhi_pcie_ipcr_stop();
+	if (!mhi_pcie_firmware(&radio_card) || !mhi_pcie_ipcr()) {
+		return EIO;
+	}
+	mhi_pcie_wake();
+	return 0;
+}
+
 bool
 mhi_pcie_radio_registers(uint64_t *pa, uint64_t *size)
 {

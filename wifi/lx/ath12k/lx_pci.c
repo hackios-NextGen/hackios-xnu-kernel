@@ -503,9 +503,12 @@ bus_quiet(void)
  * (error 90) once ath12k has sent its logging and copy engine configuration for the mode "mission". So before the
  * first of those (ath12k_qmi_firmware_start(): the WLAN INI request) goes out: the calibration report (the size of
  * the CALDB segment, type 4, which the firmware fills), the mode "calibration" and the CAL_DONE indication awaited
- * (Android: about 8.3 s); then ath12k's requests go out as they came. wifi_cbc=2 also asks for the mode "off" in
- * between, as cnss2 does before it powers the chip down and up again. The messages are cnss2's
- * (wlan_firmware_service_v01.h); ath12k registers for CAL_DONE but has no handler for it.
+ * (Android: about 8.3 s), and the mode "off". The firmware takes no mission after that (the request times out):
+ * cnss2 powers the chip down and up in between. So ath12k's first start is refused here, lx_start() has the kernel
+ * reset the card and boot its firmware again (lx_os_rproc_reboot()), and ath12k, seeing its WLFW server go and come
+ * back, goes through its exchange once more: the host capability now says cal_done, and the firmware memory (the
+ * CALDB segment with the calibration in it) is the same, ath12k keeping a segment of the same type and size. The
+ * messages are cnss2's (wlan_firmware_service_v01.h); ath12k registers for CAL_DONE but has no handler for it.
  */
 #define WLFW_CAL_REPORT_REQ		0x0026
 #define WLFW_CAL_REPORT_REQ_MAX_LEN	43
@@ -552,6 +555,7 @@ static const struct qmi_elem_info cal_result_ei[] = {
 };
 
 static struct ath12k_base *probing;	/* the driver being started (probe()) */
+static volatile int cbc_state;		/* 0, 1 calibrating, 2 calibrated: the card to be reset, 3 reset */
 
 static int
 cbc_send(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, int msg_id, size_t largest, const struct qmi_elem_info *ei,
@@ -574,7 +578,7 @@ cbc_send(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, int msg_id, size_t la
 	return (ret < 0 ? ret : result.resp.result != QMI_RESULT_SUCCESS_V01 ? -EIO : 0);
 }
 
-static void
+static bool
 calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq)
 {
 	struct ath12k_base *ab = probing;
@@ -594,14 +598,14 @@ calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq)
 	    (unsigned long long)report.download_size);
 	if (cbc_send(qmi, sq, WLFW_CAL_REPORT_REQ, WLFW_CAL_REPORT_REQ_MAX_LEN, cal_report_req_ei, &report,
 	    "the report") != 0) {
-		return;
+		return (false);
 	}
 	memset(&mode, 0, sizeof(mode));
 	mode.mode = 7;
 	mode.hw_debug_valid = 1;
 	if (cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, cal_mode_req_ei, &mode,
 	    "the mode \"calibration\"") != 0) {
-		return;
+		return (false);
 	}
 	began = lx_os_nanoseconds();
 	while ((done = lx_os_qmi_unhandled(WLFW_CAL_DONE_IND)) == before && lx_os_nanoseconds() - began < 30000000000ull) {
@@ -609,11 +613,16 @@ calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq)
 	}
 	printf("lx: calibration: %s %llu ms after the mode was asked for\n", done != before ? "CAL_DONE" : "NO CAL_DONE",
 	    (lx_os_nanoseconds() - began) / 1000000ull);
-	if (lx_os_option("wifi_cbc") == 2) {
-		mode.mode = 4;
-		(void)cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, cal_mode_req_ei,
-		    &mode, "the mode \"off\"");
+	if (done == before) {
+		return (false);
 	}
+	mode.mode = 4;
+	(void)cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, cal_mode_req_ei,
+	    &mode, "the mode \"off\"");
+	if (ab != NULL) {
+		ab->qmi.cal_done = 1;
+	}
+	return (true);
 }
 
 /*
@@ -629,7 +638,13 @@ lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi
 
 	if (msg_id == ATH12K_QMI_WLANFW_WLAN_INI_REQ_V01 && lx_os_option("wifi_cbc") != 0 && !calibrated) {
 		calibrated = true;
-		calibrate(qmi, sq);
+		cbc_state = 1;
+		if (calibrate(qmi, sq)) {
+			cbc_state = 2;		/* (lx_start() resets the card; this start of ath12k's ends here) */
+			return (-ECANCELED);
+		}
+		cbc_state = 0;
+		printf("lx: calibration: not done; the mission goes ahead without it\n");
 	}
 	if (msg_id == QMI_WLANFW_WLAN_MODE_REQ_V01) {
 		u32 mode = ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode;
@@ -917,8 +932,20 @@ lx_start(void)
 	 * below) or the exchange with the firmware has failed. It went well if the bus is still up.
 	 */
 	began = lx_os_nanoseconds();
-	while (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) && !test_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags) &&
-	    lx_os_nanoseconds() - began < 60000000000ull) {
+	while (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) && (!test_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags) ||
+	    cbc_state == 1 || cbc_state == 2) && lx_os_nanoseconds() - began < 60000000000ull) {
+		if (cbc_state == 2) {
+			/* calibrated: the card reset and its firmware booted again, for ath12k's second exchange */
+			lx_pause_ms(500);
+			cbc_state = 3;
+			ret = lx_os_rproc_reboot();
+			spin_lock_bh(&bus.window_lock);
+			bus.window = ~0u;
+			spin_unlock_bh(&bus.window_lock);
+			clear_bit(ATH12K_FLAG_QMI_FAIL, &ab->dev_flags);
+			lx_tell("lx: calibration: the card is reset and its firmware booted again: %d\n", ret);
+			began = lx_os_nanoseconds();
+		}
 		lx_pause_ms(10);
 	}
 	up = test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) && bus.looks;

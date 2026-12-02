@@ -725,6 +725,20 @@ annibale_qrtr_input(const void *data, uint32_t length)
 	lck_mtx_unlock(&qrtr_calling);
 }
 
+/* The node on the link's other side has been reset: its servers have gone, as if it had said BYE. */
+void
+annibale_qrtr_node_gone(uint32_t node)
+{
+	struct qrtr_header header = { .version = 1, .type = QRTR_BYE, .from_node = node };
+	struct qrtr_control bye = { .command = QRTR_BYE };
+
+	lck_mtx_lock(&qrtr_calling);
+	calling_thread = current_thread();
+	qrtr_control(&header, &bye);
+	calling_thread = NULL;
+	lck_mtx_unlock(&qrtr_calling);
+}
+
 void
 annibale_qrtr_fresh(void)
 {

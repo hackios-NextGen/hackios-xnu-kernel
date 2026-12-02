@@ -766,6 +766,8 @@ static LCK_MTX_DECLARE(ul_lock, &ipcr_lock_group);      /* channel 20's ring and
 static struct ring cmd, ul, dl;
 static uint64_t ev_local[EVENT_RINGS];
 static uint8_t *dl_buffer[IPCR_ELEMENTS], *ul_buffer[IPCR_ELEMENTS];
+static volatile uint32_t ipcr_generation;      /* bumped to stop the link's thread (mhi_pcie_ipcr_stop()) */
+static volatile bool ipcr_running, ipcr_down;
 static uint64_t dl_buffer_pa[IPCR_ELEMENTS], ul_buffer_pa[IPCR_ELEMENTS];
 static uint8_t dl_at[IPCR_ELEMENTS];            /* which buffer each element of channel 21's ring holds */
 static unsigned commands_done, ul_pending;
@@ -824,6 +826,9 @@ ipcr_send(const void *data, uint32_t length)
 
 	if (length > IPCR_BUFFER) {
 		return EMSGSIZE;
+	}
+	if (ipcr_down) {
+		return ENETDOWN;                        /* (the card is being reset) */
 	}
 	lck_mtx_lock(&ul_lock);
 	if (ul_pending >= IPCR_ELEMENTS - 1) {
@@ -955,7 +960,13 @@ mhi_pcie_wake(void)
 static void
 ipcr_thread(__unused void *parameter, __unused wait_result_t result)
 {
+	uint32_t generation = ipcr_generation;
+
 	for (;;) {
+		if (generation != ipcr_generation) {
+			ipcr_running = false;
+			return;                         /* (the thread ends) */
+		}
 		unsigned moved = events(0) + events(1);
 		annibale_qrtr_fresh();
 		uint32_t to_ms = (moved != 0) ? 2 : 10;
@@ -1001,9 +1012,40 @@ mhi_pcie_ipcr(void)
 		dl_queue(i);
 	}
 	doorbell(MHI_CHDB(IPCR_DL), dl.wp);
+	ipcr_down = false;
+	ipcr_running = true;
 	if (kernel_thread_start(ipcr_thread, NULL, &thread) != KERN_SUCCESS) {
+		ipcr_running = false;
 		return false;
 	}
 	thread_deallocate(thread);
 	return true;
+}
+
+/*
+ * Before the card is reset and its firmware booted again (mhi_pcie_radio_reboot()): the link's thread stopped, sends
+ * refused, and the firmware's node told gone to the router, so that a client of its services (ath12k's QMI) sees them
+ * go and come back. mhi_pcie_firmware() and mhi_pcie_ipcr() then set everything up anew, in memory of their own.
+ */
+void
+mhi_pcie_ipcr_stop(void)
+{
+	struct annibale_qrtr_counts counts;
+	uint64_t start;
+
+	ipcr_down = true;
+	ipcr_generation++;
+	thread_wakeup((event_t)&dl);
+	for (start = uptime_ms(); ipcr_running && uptime_ms() - start < 2000;) {
+		ms(5);
+	}
+	lck_mtx_lock(&ul_lock);
+	ul_pending = 0;
+	lck_mtx_unlock(&ul_lock);
+	annibale_qrtr_counts(&counts);
+	printf("pcie: the link is stopped for the card's reset (its thread %s); the firmware's node %u goes\n",
+	    ipcr_running ? "STILL RUNS" : "has ended", counts.peer);
+	if (counts.peer != 0 && counts.peer != UINT32_MAX) {
+		annibale_qrtr_node_gone(counts.peer);
+	}
 }

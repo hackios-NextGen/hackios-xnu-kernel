@@ -347,6 +347,12 @@ lx_os_rproc_boot(void)
 }
 
 int
+lx_os_rproc_reboot(void)
+{
+	return mhi_pcie_radio_reboot();
+}
+
+int
 lx_os_radio_address(unsigned char *address)
 {
 	return annibale_wifi_radio_address(address);
