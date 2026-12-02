@@ -514,8 +514,20 @@ stage_image(uint64_t *seg_pa, uint32_t *size, uint32_t *segments)
 	const uint8_t *image;
 	int disk = 0;
 
+	static uint64_t staged_pa[MAX_SEGMENTS];
+	static uint32_t staged_size, staged_segments;
+
 	if (!dma_open()) {
 		return false;
+	}
+	if (staged_segments != 0) {
+		/* a second boot (mhi_pcie_radio_reboot()): the same image, where the first one put it. The loader's memory
+		 * past what the first boot used is not all memory the processor can reach (a synchronous external abort) */
+		memcpy(seg_pa, staged_pa, sizeof(staged_pa));
+		*size = staged_size;
+		*segments = staged_segments;
+		printf("pcie: step 7: the image staged before: %u bytes in %u segments from %#llx\n", *size, *segments, seg_pa[0]);
+		return true;
 	}
 	soc_version = card_rd(TCSR_SOC_HW_VERSION);
 	(void)PE_parse_boot_argn("pcie_fw", &which, sizeof(which));
@@ -540,6 +552,9 @@ stage_image(uint64_t *seg_pa, uint32_t *size, uint32_t *segments)
 		}
 		memcpy(seg, image + i * SEGMENT, MIN(SEGMENT, *size - i * SEGMENT));
 	}
+	memcpy(staged_pa, seg_pa, sizeof(staged_pa));
+	staged_size = *size;
+	staged_segments = *segments;
 	return true;
 }
 
@@ -582,6 +597,10 @@ rddm_prepare(uint32_t bhie)
 	uint32_t on = 0;
 
 	if (!PE_parse_boot_argn("pcie_rddm", &on, sizeof(on)) || on == 0) {
+		return;
+	}
+	if (rddm.va != NULL) {
+		rddm_arm(0x2dd3);                       /* (a second boot: the room the first one had) */
 		return;
 	}
 	rddm.va = dma_alloc(RDDM_SIZE, &rddm.pa);
@@ -667,8 +686,21 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 	if (!stage_image(seg_pa, &size, &segments)) {
 		return false;
 	}
-	table = dma_alloc(4096, &table_pa);
-	ctx_va = dma_alloc(32 << 10, &ctx_pa);
+	{
+		static MhiBhieEntry *boot_table;
+		static uint64_t boot_table_pa;
+
+		if (boot_table == NULL) {
+			boot_table = dma_alloc(4096, &boot_table_pa);
+		}
+		if (ctx_va == NULL) {
+			ctx_va = dma_alloc(32 << 10, &ctx_pa);
+		} else {
+			bzero(ctx_va, 32 << 10);        /* (a second boot) */
+		}
+		table = boot_table;
+		table_pa = boot_table_pa;
+	}
 	if (table == NULL || ctx_va == NULL || (mhi_pcie_sink_pa == 0 && dma_alloc(4096, &mhi_pcie_sink_pa) == NULL)) {
 		return false;
 	}
@@ -921,7 +953,11 @@ channel(struct ring *r, uint32_t number, uint32_t type)
 	uint64_t start;
 
 	r->elements = IPCR_ELEMENTS;
-	r->va = dma_alloc(IPCR_ELEMENTS * ELEMENT, &r->pa);
+	if (r->va == NULL) {
+		r->va = dma_alloc(IPCR_ELEMENTS * ELEMENT, &r->pa);
+	} else {
+		bzero(r->va, IPCR_ELEMENTS * ELEMENT);  /* (a second boot) */
+	}
 	if (r->va == NULL) {
 		return false;
 	}
@@ -995,8 +1031,12 @@ mhi_pcie_ipcr(void)
 	printf("pcie: step 8: MHI state %u, execution environment %u; event rings at %#llx %#llx, command ring %#llx\n",
 	    (rd(bar + 0x48) >> 8) & 0xff, rd(bar + rd(bar + 0x28) + 0x28), ev_local[0], ev_local[1], cmd.wp);
 	for (unsigned i = 0; i < IPCR_ELEMENTS; i++) {
-		dl_buffer[i] = dma_alloc(IPCR_BUFFER, &dl_buffer_pa[i]);
-		ul_buffer[i] = dma_alloc(IPCR_BUFFER, &ul_buffer_pa[i]);
+		if (dl_buffer[i] == NULL) {             /* (a second boot keeps the first one's) */
+			dl_buffer[i] = dma_alloc(IPCR_BUFFER, &dl_buffer_pa[i]);
+		}
+		if (ul_buffer[i] == NULL) {
+			ul_buffer[i] = dma_alloc(IPCR_BUFFER, &ul_buffer_pa[i]);
+		}
 		if (dl_buffer[i] == NULL || ul_buffer[i] == NULL) {
 			printf("pcie: step 8: no DMA memory for the IPCR buffers\n");
 			return false;
