@@ -315,6 +315,14 @@ lx_os_option(const char *name)
 	return annibale_wifi_option(name);
 }
 
+extern uint32_t annibale_qmi_unhandled(unsigned int message);         /* sys/annibale_qmi.h */
+
+unsigned
+lx_os_qmi_unhandled(unsigned message)
+{
+	return annibale_qmi_unhandled(message);
+}
+
 int
 lx_os_firmware(const char *name, const void **data, unsigned long *size)
 {

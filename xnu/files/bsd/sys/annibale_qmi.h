@@ -185,6 +185,8 @@ void qmi_txn_cancel(struct qmi_txn *txn);
  * the error of a reply that could not be decoded. The transaction is over either way.
  */
 int annibale_qmi_txn_wait_ms(struct qmi_txn *txn, uint64_t milliseconds);
+/* How many messages with this id (below 0x80) have come that no handler of any handle took. */
+uint32_t annibale_qmi_unhandled(unsigned int message);
 
 /*
  * Linux's qmi_txn_wait() takes the time in "jiffies", of which the caller's Linux has HZ a second.

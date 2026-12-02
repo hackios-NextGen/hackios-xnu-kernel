@@ -498,16 +498,128 @@ bus_quiet(void)
 }
 
 /*
+ * Cold-boot calibration (wifi_cbc=1), which Android's cnss2 runs before every start of this chip (device tree
+ * qcom,wlan-cbc-enabled) and ath12k never does: in place of ath12k's first request for the mode "mission", the
+ * calibration report (the size of the CALDB segment, type 4, which the firmware fills), the mode "calibration" and
+ * the CAL_DONE indication awaited (Android: about 8.3 s); then ath12k's request goes out as it came. wifi_cbc=2 also
+ * asks for the mode "off" in between, as cnss2 does before it powers the chip down and up again. The messages are
+ * cnss2's (wlan_firmware_service_v01.h); ath12k registers for CAL_DONE but has no handler for it.
+ */
+#define WLFW_CAL_REPORT_REQ		0x0026
+#define WLFW_CAL_REPORT_REQ_MAX_LEN	43
+#define WLFW_CAL_DONE_IND		0x003e
+
+struct cal_report_req {
+	u32 meta_data_len;
+	u32 meta_data[5];
+	u8 download_size_valid;
+	u64 download_size;
+};
+
+static const struct qmi_elem_info cal_report_req_ei[] = {
+	{ .data_type = QMI_DATA_LEN, .elem_len = 1, .elem_size = sizeof(u8), .array_type = NO_ARRAY, .tlv_type = 0x01,
+	  .offset = offsetof(struct cal_report_req, meta_data_len) },
+	{ .data_type = QMI_SIGNED_4_BYTE_ENUM, .elem_len = 5, .elem_size = sizeof(u32), .array_type = VAR_LEN_ARRAY,
+	  .tlv_type = 0x01, .offset = offsetof(struct cal_report_req, meta_data) },
+	{ .data_type = QMI_OPT_FLAG, .elem_len = 1, .elem_size = sizeof(u8), .array_type = NO_ARRAY, .tlv_type = 0x12,
+	  .offset = offsetof(struct cal_report_req, download_size_valid) },
+	{ .data_type = QMI_UNSIGNED_8_BYTE, .elem_len = 1, .elem_size = sizeof(u64), .array_type = NO_ARRAY,
+	  .tlv_type = 0x12, .offset = offsetof(struct cal_report_req, download_size) },
+	{ .data_type = QMI_EOTI, .array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE },
+};
+
+struct cal_result {
+	struct qmi_response_type_v01 resp;
+};
+
+static const struct qmi_elem_info cal_result_ei[] = {
+	{ .data_type = QMI_STRUCT, .elem_len = 1, .elem_size = sizeof(struct qmi_response_type_v01), .array_type = NO_ARRAY,
+	  .tlv_type = 0x02, .offset = offsetof(struct cal_result, resp), .ei_array = qmi_response_type_v01_ei },
+	{ .data_type = QMI_EOTI, .array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE },
+};
+
+static struct ath12k_base *probing;	/* the driver being started (probe()) */
+
+static int
+cbc_send(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, int msg_id, size_t largest, const struct qmi_elem_info *ei,
+    const void *request, const char *what)
+{
+	struct cal_result result;
+	struct qmi_txn txn;
+	int ret;
+
+	memset(&result, 0, sizeof(result));
+	if ((ret = qmi_txn_init(qmi, &txn, cal_result_ei, &result)) < 0) {
+		return (ret);
+	}
+	if ((ret = qmi_send_request(qmi, sq, &txn, msg_id, largest, ei, request)) < 0) {
+		qmi_txn_cancel(&txn);
+		return (ret);
+	}
+	ret = qmi_txn_wait(&txn, msecs_to_jiffies(5000));
+	printf("lx: calibration: %s: %d, result %u, error %u\n", what, ret, result.resp.result, result.resp.error);
+	return (ret < 0 ? ret : result.resp.result != QMI_RESULT_SUCCESS_V01 ? -EIO : 0);
+}
+
+static void
+calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, size_t largest, const struct qmi_elem_info *mode_ei)
+{
+	struct ath12k_base *ab = probing;
+	struct cal_report_req report;
+	struct qmi_wlanfw_wlan_mode_req_msg_v01 mode;
+	unsigned before = lx_os_qmi_unhandled(WLFW_CAL_DONE_IND), done;
+	unsigned long long began;
+
+	memset(&report, 0, sizeof(report));
+	report.download_size_valid = 1;
+	for (u32 i = 0; ab != NULL && i < ab->qmi.mem_seg_count && i < ATH12K_QMI_WLANFW_MAX_NUM_MEM_SEG_V01; i++) {
+		if (ab->qmi.target_mem[i].type == CALDB_MEM_REGION_TYPE) {
+			report.download_size = ab->qmi.target_mem[i].size;
+		}
+	}
+	printf("lx: calibration (wifi_cbc=%u): the CALDB segment has %llu bytes\n", lx_os_option("wifi_cbc"),
+	    (unsigned long long)report.download_size);
+	if (cbc_send(qmi, sq, WLFW_CAL_REPORT_REQ, WLFW_CAL_REPORT_REQ_MAX_LEN, cal_report_req_ei, &report,
+	    "the report") != 0) {
+		return;
+	}
+	memset(&mode, 0, sizeof(mode));
+	mode.mode = 7;
+	mode.hw_debug_valid = 1;
+	if (cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, largest, mode_ei, &mode, "the mode \"calibration\"") != 0) {
+		return;
+	}
+	began = lx_os_nanoseconds();
+	while ((done = lx_os_qmi_unhandled(WLFW_CAL_DONE_IND)) == before && lx_os_nanoseconds() - began < 30000000000ull) {
+		lx_pause_ms(20);
+	}
+	printf("lx: calibration: %s %llu ms after the mode was asked for\n", done != before ? "CAL_DONE" : "NO CAL_DONE",
+	    (lx_os_nanoseconds() - began) / 1000000ull);
+	if (lx_os_option("wifi_cbc") == 2) {
+		mode.mode = 4;
+		(void)cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, largest, mode_ei, &mode, "the mode \"off\"");
+	}
+}
+
+/*
  * A request of the driver's to the firmware, on its way out (linux/soc/qcom/qmi.h, ours): the mode
- * asked for is said, it being the line between the exchange and the radio's use.
+ * asked for is said, it being the line between the exchange and the radio's use. With wifi_cbc the
+ * first "mission" waits for the calibration above.
  */
 int
 lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi_txn *txn, int msg_id, size_t largest,
     const struct qmi_elem_info *ei, const void *structure)
 {
+	static bool calibrated;
+
 	if (msg_id == QMI_WLANFW_WLAN_MODE_REQ_V01) {
-		lx_tell("lx: the firmware is asked for mode %u (0: mission, 4: off, 7: calibration)\n",
-		    ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode);
+		u32 mode = ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode;
+
+		if (mode == ATH12K_FIRMWARE_MODE_NORMAL && lx_os_option("wifi_cbc") != 0 && !calibrated) {
+			calibrated = true;
+			calibrate(qmi, sq, largest, ei);
+		}
+		lx_tell("lx: the firmware is asked for mode %u (0: mission, 4: off, 7: calibration)\n", mode);
 	}
 	return (qmi_send_request(qmi, sq, txn, msg_id, largest, ei, structure));
 }
@@ -758,6 +870,7 @@ probe(struct ath12k_base **out)
 		return (-ret);
 	}
 	printf("lx: the driver (\"%s\") is set up; its exchange with the firmware begins\n", ab->hw_params->name);
+	probing = ab;
 	*out = ab;
 	return (0);
 }

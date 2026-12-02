@@ -634,6 +634,15 @@ find_transaction(struct qmi_state *s, const struct qmi_txn *txn, uint16_t id)
 	return NULL;
 }
 
+/* How many of each message (ids below 0x80) came that nobody handles: a driver may wait for one it has no handler for. */
+static uint32_t unhandled[0x80];
+
+uint32_t
+annibale_qmi_unhandled(unsigned int message)
+{
+	return message < sizeof(unhandled) / sizeof(unhandled[0]) ? __atomic_load_n(&unhandled[message], __ATOMIC_RELAXED) : 0;
+}
+
 /* A message that is not the reply somebody waits for: to its handler, if it has one. */
 static void
 to_handler(struct qmi_state *s, uint8_t type, uint16_t id, uint16_t message, uint32_t node, uint32_t port, const void *data,
@@ -651,6 +660,9 @@ to_handler(struct qmi_state *s, uint8_t type, uint16_t id, uint16_t message, uin
 		}
 	}
 	if (h == NULL || h->fn == NULL) {
+		if (message < sizeof(unhandled) / sizeof(unhandled[0])) {
+			__atomic_add_fetch(&unhandled[message], 1, __ATOMIC_RELAXED);
+		}
 		if (!s->said_unknown) {
 			s->said_unknown = true;
 			os_log("qmi: a message nobody handles: type %u, id %#x, %zu bytes (said once)\n", type, message, length);
