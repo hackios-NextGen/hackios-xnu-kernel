@@ -483,6 +483,8 @@ public:
 	uint64_t        fStatSettleTime;
 	uint64_t        fZeroSwapSilentUntil;   /* show(): a zero-swap line was written, nothing more of it until then */
 	struct fb_island_mask fIsland, fIslandCopy;     /* the resting island on the panel; on the copy fb_dpu_scale scales */
+	uint32_t *      fIslandRow;                     /* drawDpuScaled(): an island row worked on in cached memory */
+	uint32_t        fIslandRowSize;
 	bool            fIslandFresh;           /* the island's rows drawn this frame by other than drawRows(), not black yet */
 	void islandMask(struct fb_island_mask * m, uint32_t gw, uint32_t gh);
 	bool islandCovers(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
