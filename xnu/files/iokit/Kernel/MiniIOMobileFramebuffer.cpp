@@ -51,6 +51,10 @@ micros(uint64_t absolute)
 
 extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
 extern "C" uint32_t annibale_frames_shown;        /* (bsd/sys/annibale_input.h) */
+extern "C" bool annibale_rpmh_bcm_request(uint32_t client, const char *name, uint32_t vote_x, uint32_t vote_y,
+    bool keepalive);                                    /* (bsd/sys/annibale_rpmh.h) */
+extern "C" uint32_t annibale_rpmh_bcm_kbps(const char *name, uint64_t kbps, uint32_t divisor);
+#define FB_RPMH_CLIENT_DISPLAY  3u                      /* ANNIBALE_RPMH_CLIENT_DISPLAY */
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
 enum {
@@ -161,6 +165,12 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
  */
 static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
+/*
+ * Boot-arg fb_ddr_mbps=N: hold a peak vote of N MB/s on the CPU's path to DDR (SH0 LLCC, MC0 EBI, the SH1 enable,
+ * as the UFS driver asks for its own), so that the frames copied onto the panel by the processors do not run at the
+ * DDR rate the boot loader left. 0 (the default) asks for nothing.
+ */
+static TUNABLE(uint32_t, gDdrMBps, "fb_ddr_mbps", 0);
 static TUNABLE(uint32_t, gRows, "fb_rows", 1);           /* draw only the rows that changed: see dirtyBand() */
 #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
 static TUNABLE(uint32_t, gQueue, "fb_queue", 1);
@@ -562,6 +572,22 @@ IOMobileFramebuffer::start(IOService * provider)
 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
 	/* for who draws with the GPU (userland/src/eagl.c): a frame need not be waited for before it is handed over */
 	setProperty("AnnibaleWaitsForGPU", kOSBooleanTrue);
+	if (gDdrMBps != 0) {
+		static const struct {
+			const char * bcm;
+			uint32_t     buswidth;
+		} path[] = { { "SH0", 16 }, { "MC0", 4 }, { "SH1", 0 } };
+		uint32_t votes[3];
+		bool ok = true;
+
+		for (unsigned i = 0; i < 3; i++) {
+			votes[i] = path[i].buswidth == 0 ? 1u :
+			    annibale_rpmh_bcm_kbps(path[i].bcm, (uint64_t) gDdrMBps * 1000u, path[i].buswidth);
+			ok = annibale_rpmh_bcm_request(FB_RPMH_CLIENT_DISPLAY, path[i].bcm, 0, votes[i], false) && ok;
+		}
+		IOLog("MiniIOMobileFramebuffer: DDR peak vote %u MB/s for the frame copies (SH0 %u, MC0 %u, SH1 %u): %s\n",
+		    gDdrMBps, votes[0], votes[1], votes[2], ok ? "ok" : "a request failed");
+	}
 	publishModes();
 	setName("disp0");
 	registerService();
