@@ -29,8 +29,18 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
           mkdir -p out
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            xnu-src
+            xnu-deps/26
+            xnu-deps/build/ath12k
+          key: xnu12377-${{ matrix.runner }}-${{ hashFiles('xnu26/patches/**', 'xnu26/apply.sh', 'xnu26/deps-macos.sh') }}-${{ github.sha }}
+          restore-keys: |
+            xnu12377-${{ matrix.runner }}-${{ hashFiles('xnu26/patches/**', 'xnu26/apply.sh', 'xnu26/deps-macos.sh') }}-
+
       - name: XNU sources and patches
-        run: xnu26/apply.sh
+        run: '[ -d xnu-src/xnu-12377.121.6 ] || xnu26/apply.sh'
 
       - name: Dependencies, stage 1
         run: xnu26/deps-macos.sh --stage1
