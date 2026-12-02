@@ -1,10 +1,32 @@
-# hackios-xnu-kernel（REDMI K90 移植分支）
+# hackios-xnu-kernel（REDMI K100 移植分支 `k100`）
 
-本仓库是 [HackiOS K90 移植](https://github.com/iola1999/hackios-redmi-k90-annibale)的内核部分：XNU 12377 的补丁与驱动、驻留 loader、loader 镜像的装配脚本、ath12k 的 LinuxKPI 层，以及 iOS 26 的 Metal 驱动。默认分支 `k90-port`。使用方法、当前进展和排查记录都在顶层工作区。
+本仓库是 [HackiOS K100 移植](https://github.com/GzSakura1338/hackios-redmi-k90-annibale)的内核部分：XNU 12377 的补丁与驱动、驻留 loader、loader 镜像的装配脚本、ath12k 的 LinuxKPI 层，以及 iOS 26 的 Metal 驱动。默认分支 `k100` 基于 [iola1999/hackios-xnu-kernel](https://github.com/iola1999/hackios-xnu-kernel) 的 v0.2.6（REDMI K90 移植），加上 REDMI K100（SM8750，代号 `warsaw`）需要的改动。使用方法和当前进展见顶层仓库。
 
-本仓库 fork 自 OOSEX GANG 的 [hackios-xnu-kernel](https://github.com/oosexgang/hackios-xnu-kernel)，保留其 Git 历史。
+K90 移植 fork 自 OOSEX GANG 的 [hackios-xnu-kernel](https://github.com/oosexgang/hackios-xnu-kernel)，本仓库保留两者的 Git 历史。
 
-## 1. 构建
+## 1. K100 改动
+
+| 提交 | 内容 |
+|---|---|
+| `d26fb16` | DPU 的 QSEED3LITE 缩放器支持放大。K100 面板为 `1280×2772`，比 iOS 画面 `1206×2622` 大，启动参数 `fb_dpu_scale=1` 启用 |
+| `b42be73` | DPU 缩放路径上的灵动岛遮罩改在缓存内存的临时行里处理，不再读回写合并映射的显存；每帧耗时从约 16 ms 降到约 2.3 ms |
+| `b6103cd` | 开机菜单副标题改为 REDMI K100 |
+| `5b13f2b`、`6fb19ef`、`3b9f0a6`、`10e7893` | GitHub Actions 构建内核并运行帧缓冲宿主测试 |
+
+排查卡顿时用的诊断代码不进 `k100`，保留在 `k100-diag` 分支：`fb_prof`（每帧分段计时）、`fb_memtest`（内存读写测速）和 `fb_ddr_mbps`（显示 DDR 带宽投票）。
+
+## 2. 构建
+
+### 2.1 GitHub Actions
+
+推送到 `k100` 后，[kernel.yml](.github/workflows/kernel.yml) 在 `macos-26-intel` 运行器上构建，不需要本地 Mac。
+
+- 先运行 `tools/tests/` 里的三个帧缓冲宿主测试，失败时不编译内核。
+- 产物上传为 `xnu12377-k100-macos-26-intel`，构建日志上传为 `build-logs-macos-26-intel`。
+- 缓存 `xnu-src`、`xnu-deps/26` 和 `xnu-deps/build/ath12k`，只改驱动文件时约 5 分钟完成。
+- 手动触发：`gh workflow run kernel.yml -r k100`。
+
+### 2.2 本地 macOS
 
 内核（`xnu-12377.121.6`）在 macOS 上用 Xcode 构建，依赖放在 Git 忽略的 `xnu-deps/26/`：
 
@@ -17,29 +39,39 @@ tools/mk-ath12k.sh                            # Wi-Fi 驱动 ath12k，build-maco
 xnu26/build-macos.sh                          # 构建内核
 ```
 
-- 产物是 `xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837`。在顶层工作区执行 `python3 tools/k90auto/register-kernel.py 12377-local` 登记后，`tools/k90auto/cycle.py --kernel 12377-local` 用它启动。
+- 产物是 `xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837`。
 - `xnu26/apply.sh` 在构建树已存在时直接退出；构建树里的修改用 `xnu26/export.sh` 导回仓库。
-- 真机轮次实际用的构建命令记在每轮 `kernel.json` 的 `build.command`，增量构建的做法见顶层 [k90auto 说明](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/tools/k90auto/README.md)。
 - loader：`EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT xnuloader/build.sh`，产物是 `xnuloader/loader-phone.efi`。
-- loader 镜像：`xnuloader/mkpayload.py` 封装载荷，`mkxnuimg.py` 把 BootShim、UEFI、载荷和设备树装配成 Android boot 镜像。UEFI 源码在 [hackios-mu-silicium](https://github.com/iola1999/hackios-mu-silicium) 的 `k90-port`，克隆到 `Mu-Silicium/`。完整步骤见顶层 [annibale UEFI 与 loader 镜像构建](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/annibale-uefi-build.md)。
-- 系统盘、Mesa 与打包上机：见顶层 [README](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/README.md)。
+- loader 镜像：`xnuloader/mkpayload.py` 封装载荷，`mkxnuimg.py` 把 BootShim、UEFI、载荷和设备树装配成 Android boot 镜像。步骤见顶层 [annibale UEFI 与 loader 镜像构建](https://github.com/GzSakura1338/hackios-redmi-k90-annibale/blob/k100/docs/analysis/annibale-uefi-build.md)。
+- K100 的 UEFI 平台包 `warsawPkg` 尚未公开；K90 的 UEFI 源码在 [hackios-mu-silicium](https://github.com/iola1999/hackios-mu-silicium) 的 `k90-port`，克隆到 `Mu-Silicium/`。
 
-## 2. 目录
+### 2.3 不重刷 boot 分区的测试
+
+测试载荷可以经 loader 从内存运行，不动 `boot_a`：
+
+1. 用 `xnuloader/mkpayload.py` 把新内核和系统盘封装成载荷。
+2. 先让 loader 回到 `idle`。
+3. 用 `fastboot -s xnuloader stage` 上传载荷，再执行 `oem run`。
+
+测量时用 `oem sh` 让手机上的 `anntouch` 合成手势，再从 `oem log` 解析帧率。规则见顶层 [AGENTS.md 第 9 节](https://github.com/GzSakura1338/hackios-redmi-k90-annibale/blob/k100/AGENTS.md#9-性能排查与真机迭代效率必须遵守)。
+
+## 3. 目录
 
 | 路径 | 内容 |
 |---|---|
 | `xnu26/` | 12377 内核：`patches/`（对上游文件的改动，由 `series` 指定顺序）、`files/`（12377 专用的新文件）、构建脚本 |
-| `xnu/files/` | 内核驱动与子系统新文件。K90 的驱动在 `bsd/dev/`：Adreno 830（`adreno8*.c`）、按键、电量、调频、触摸、WCN7850 的 MHI 上电等 |
-| `xnuloader/` | 驻留 loader（UEFI 应用）：USB 传输、看门狗、接收内核日志；`mkpayload.py` 封装载荷 |
+| `xnu/files/` | 内核驱动与子系统新文件。设备驱动在 `bsd/dev/`：Adreno 830（`adreno8*.c`）、按键、电量、调频、触摸、WCN7850 的 MHI 上电等；帧缓冲与 DPU 缩放在 `iokit/Kernel/MiniIOMobileFramebuffer.cpp` 及其 `MiniFramebuffer*.inc` |
+| `xnuloader/` | 驻留 loader（UEFI 应用）：开机菜单、USB 传输、看门狗、接收内核日志；`mkpayload.py` 封装载荷 |
 | `mkxnuimg.py` | 装配 loader 镜像 |
 | `uefi/` | Mu-Silicium 的覆盖文件，见 [uefi/README.md](uefi/README.md) |
 | `wifi/lx/` | ath12k 在本内核上编译所需的 LinuxKPI 层 |
 | `tools/userland-driver/` | iOS 26 的 Metal 驱动，由顶层 `tools/k90auto/package.py` 与用户态 `userland/build.sh` 编译 |
-| `tools/` | 主机工具与测试：`mk-fw-wifi.py`（从 modem 分区提取 Wi-Fi 固件）、`mk-ath12k.sh`、`reseal-loader-img.py`、`test-*.py` |
+| `tools/` | 主机工具与测试：`mk-fw-wifi.py`（从 modem 分区提取 Wi-Fi 固件）、`mk-ath12k.sh`、`reseal-loader-img.py`、`tests/test-fb-*.py`（帧缓冲宿主测试） |
 | `common/` | 设备配置 `devices/annibale.conf` 与构建辅助脚本 |
+| `.github/workflows/` | 内核 CI |
 | `docs/` | 上游的移植指南 [PORTING.md](docs/PORTING.md) 与 [checks.md](docs/checks.md)（英文） |
 
-## 3. 许可证
+## 4. 许可证
 
 - 仓库不含 iOS 文件。系统盘在使用者自己的机器上由用户态仓库的 `ios26/fetch.sh` 从 IPSW 取出。
 - 本仓库按 [Apple Public Source License 2.0](LICENSE) 发布。`xnu/`、`xnu26/` 是 XNU 的衍生作品，按 APSL 2.0 发布；loader、脚本等其余代码也按同一许可证发布。第三方代码保留各自的许可证，见下文。
@@ -50,6 +82,8 @@ xnu26/build-macos.sh                          # 构建内核
 - `prebuilt/uefi/mkbootimg.py` 来自 AOSP，Apache-2.0。
 - HackiOS 是独立研究项目，与 Apple Inc. 没有关联，也没有得到其授权或认可。iOS、iPhone 和 Apple 是 Apple Inc. 的商标。
 
-## 4. 致谢
+## 5. 致谢
+
+REDMI K90 移植由 [iola1999](https://github.com/iola1999) 完成，本分支在其基础上适配 K100。
 
 上游 HackiOS 由 OOSEX GANG 开发：[@oodze](https://t.me/oodze)（发起人）、[@netusd](https://t.me/netusd)、[@wannqn](https://t.me/wannqn)、[@hxfuxyyXD](https://t.me/hxfuxyyXD)，动态见 [t.me/oosexgangdevs](https://t.me/oosexgangdevs)。感谢原作者开放 XNU 移植、loader、驱动和构建工具。
