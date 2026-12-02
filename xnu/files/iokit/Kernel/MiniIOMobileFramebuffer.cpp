@@ -56,6 +56,58 @@ extern "C" bool annibale_rpmh_bcm_request(uint32_t client, const char *name, uin
 extern "C" uint32_t annibale_rpmh_bcm_kbps(const char *name, uint64_t kbps, uint32_t divisor);
 #define FB_RPMH_CLIENT_DISPLAY  3u                      /* ANNIBALE_RPMH_CLIENT_DISPLAY */
 
+/*
+ * Boot-arg fb_memtest=1: time a 4 MiB copy (8 times) from cacheable memory into the splash region inside and
+ * outside disp_rdump_region (0xfc800000, 20 MiB, in the REDMI K100's device tree and not the K90's), into ordinary
+ * RAM mapped write-combined, and into ordinary RAM cached. Neither test address is on the panel at the time.
+ */
+static TUNABLE(uint32_t, gMemTest, "fb_memtest", 0);
+#define FB_MEMTEST_BYTES        (4u << 20)
+
+static void
+fb_memtest_one(const char * what, uint64_t phys, uint8_t * dst, const uint8_t * src)
+{
+	uint64_t t0, t1;
+
+	if (dst == NULL) {
+		IOLog("MiniIOMobileFramebuffer: memtest %s: no mapping\n", what);
+		return;
+	}
+	memcpy(dst, src, FB_MEMTEST_BYTES);
+	t0 = mach_absolute_time();
+	for (unsigned i = 0; i < 8; i++) {
+		memcpy(dst, src, FB_MEMTEST_BYTES);
+	}
+	t1 = mach_absolute_time();
+	uint64_t us = micros(t1 - t0);
+	IOLog("MiniIOMobileFramebuffer: memtest %s at %#llx: %llu us for 32 MiB, %llu MB/s\n", what, phys, us,
+	    us == 0 ? 0 : (uint64_t) 8 * FB_MEMTEST_BYTES / us);
+}
+
+static void
+fb_memtest(void)
+{
+	IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+	    kIODirectionInOut | kIOMemoryPhysicallyContiguous, FB_MEMTEST_BYTES, ~0ULL);
+	uint8_t * src = (uint8_t *) IOMalloc(FB_MEMTEST_BYTES);
+	uint8_t * cached = memory != NULL ? (uint8_t *) memory->getBytesNoCopy() : NULL;
+	uint64_t ram = memory != NULL ? memory->getPhysicalSegment(0, NULL) : 0;
+
+	if (src == NULL || cached == NULL || ram == 0) {
+		IOLog("MiniIOMobileFramebuffer: memtest: no memory\n");
+		return;
+	}
+	for (unsigned i = 0; i < FB_MEMTEST_BYTES; i++) {
+		src[i] = (uint8_t) (i * 7u);
+	}
+	fb_memtest_one("splash inside disp_rdump", 0xfd800000ull, (uint8_t *) ml_io_map_wcomb(0xfd800000ul,
+	    FB_MEMTEST_BYTES), src);
+	fb_memtest_one("splash outside disp_rdump", 0xfe800000ull, (uint8_t *) ml_io_map_wcomb(0xfe800000ul,
+	    FB_MEMTEST_BYTES), src);
+	fb_memtest_one("RAM write-combined", ram, (uint8_t *) ml_io_map_wcomb((vm_offset_t) ram, FB_MEMTEST_BYTES), src);
+	fb_memtest_one("RAM cached", ram, cached, src);
+}
+
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
 enum {
 	kFBMethodGetLayerDefaultSurface = 3,
@@ -572,6 +624,9 @@ IOMobileFramebuffer::start(IOService * provider)
 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
 	/* for who draws with the GPU (userland/src/eagl.c): a frame need not be waited for before it is handed over */
 	setProperty("AnnibaleWaitsForGPU", kOSBooleanTrue);
+	if (gMemTest != 0) {
+		fb_memtest();
+	}
 	if (gDdrMBps != 0) {
 		static const struct {
 			const char * bcm;
