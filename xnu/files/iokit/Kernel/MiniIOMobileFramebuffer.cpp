@@ -441,6 +441,7 @@ public:
 	uint32_t        fRowSeq, fAllChangedSeq, fBufferSeq[2];
 	int32_t         fRowHashGeometry[8];
 	uint64_t        fProfCopy, fProfFrames;     /* fb_prof */
+	uint64_t        fProfTarget, fProfNote, fProfLayers, fProfPresent, fProfShows;
 	uint64_t        fBandAt;                /* when the frame before came; frames in a row that changed whole, frames unhashed since */
 	uint32_t        fWholeFrames, fUnhashed, fStatUnhashed, fLastChangedRows;
 	bool            fSingleLayer;           /* this frame is one surface, in the bottom layer */
@@ -1095,11 +1096,26 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	fLastBy0 = fLastBy1 = -1;
 	fLastBufSeqBefore = fLastBufSeqAfter = fBufferSeq[flip.ready ? (flip.shown ^ 1) : 0];
 	fLastAllDirty = false;
+	uint64_t prof_target = mach_absolute_time();
 	noteLatch(copy_began);
+	uint64_t prof_noted = mach_absolute_time();
 	showLayers(swap, surfaces, set, report, &layers, &recorded, &cleared_black);
+	uint64_t prof_layers = mach_absolute_time();
 	drew_panel = flip.ready ? flip.drew : (layers != 0 || cleared_black);
 	flip_present(swapWord(swap, SWAP_ID));
 	drawn = mach_absolute_time();
+	if (gProf != 0) {
+		fProfTarget += prof_target - copy_began;
+		fProfNote += prof_noted - prof_target;
+		fProfLayers += prof_layers - prof_noted;
+		fProfPresent += drawn - prof_layers;
+		if (++fProfShows % 64 == 0) {
+			IOLog("MiniIOMobileFramebuffer: prof: %llu shows; per show: waiting for the flip %llu us, noteLatch %llu us, "
+			    "showLayers %llu us, flip_present %llu us\n", fProfShows, micros(fProfTarget) / 64, micros(fProfNote) / 64,
+			    micros(fProfLayers) / 64, micros(fProfPresent) / 64);
+			fProfTarget = fProfNote = fProfLayers = fProfPresent = 0;
+		}
+	}
 	/*
 	 * What a black window is made of, for the batch 8 evidence gap: a surface is on the panel
 	 * whose pixels are all zero, or that no submission has ever named (drawn == 0). One line at
