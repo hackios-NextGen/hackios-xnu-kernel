@@ -640,11 +640,18 @@ lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi
 		calibrated = true;
 		cbc_state = 1;
 		if (calibrate(qmi, sq)) {
-			cbc_state = 2;		/* (lx_start() resets the card; this start of ath12k's ends here) */
-			return (-ECANCELED);
+			if (lx_os_option("wifi_cbc") == 3) {
+				/* a test: no reset; after "off", ath12k's own start goes on (INI, configuration, mission) */
+				cbc_state = 0;
+				printf("lx: calibration: done; wifi_cbc=3: the mission is asked for without a reset\n");
+			} else {
+				cbc_state = 2;	/* (lx_start() resets the card; this start of ath12k's ends here) */
+				return (-ECANCELED);
+			}
+		} else {
+			cbc_state = 0;
+			printf("lx: calibration: not done; the mission goes ahead without it\n");
 		}
-		cbc_state = 0;
-		printf("lx: calibration: not done; the mission goes ahead without it\n");
 	}
 	if (msg_id == QMI_WLANFW_WLAN_MODE_REQ_V01) {
 		u32 mode = ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode;
