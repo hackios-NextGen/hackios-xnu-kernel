@@ -60,9 +60,52 @@ extern "C" uint32_t annibale_rpmh_bcm_kbps(const char *name, uint64_t kbps, uint
  * Boot-arg fb_memtest=1: time a 4 MiB copy (8 times) from cacheable memory into the splash region inside and
  * outside disp_rdump_region (0xfc800000, 20 MiB, in the REDMI K100's device tree and not the K90's), into ordinary
  * RAM mapped write-combined, and into ordinary RAM cached. Neither test address is on the panel at the time.
+ * Then, at boot and 90 and 180 s later, time a read of 32 MiB pushed out of the caches and an 8 MiB copy from
+ * such memory into the splash region: a frame's copy reads a surface the GPU wrote, which no CPU cache holds.
  */
 static TUNABLE(uint32_t, gMemTest, "fb_memtest", 0);
 #define FB_MEMTEST_BYTES        (4u << 20)
+#define FB_MEMTEST_BIG          (32u << 20)
+#define FB_MEMTEST_COPY         (8u << 20)
+
+extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
+static uint8_t * gMemTestBig;
+static uint8_t * gMemTestSplash;
+static thread_call_t gMemTestCall;
+static unsigned gMemTestRuns;
+
+static void
+fb_memtest_cold(const char * when)
+{
+	uint64_t t0, us_read, us_copy, sum = 0;
+	const uint64_t * words = (const uint64_t *) gMemTestBig;
+
+	FlushPoC_DcacheRegion((vm_offset_t) gMemTestBig, FB_MEMTEST_BIG);
+	t0 = mach_absolute_time();
+	for (size_t i = 0; i < FB_MEMTEST_BIG / 8; i++) {
+		sum += words[i];
+	}
+	us_read = micros(mach_absolute_time() - t0);
+	FlushPoC_DcacheRegion((vm_offset_t) gMemTestBig, FB_MEMTEST_COPY);
+	t0 = mach_absolute_time();
+	memcpy(gMemTestSplash, gMemTestBig, FB_MEMTEST_COPY);
+	us_copy = micros(mach_absolute_time() - t0);
+	IOLog("MiniIOMobileFramebuffer: memtest %s: read 32 MiB not in the caches %llu MB/s, copy 8 MiB of it into the "
+	    "splash region %llu MB/s (%llx)\n", when, us_read == 0 ? 0 : (uint64_t) FB_MEMTEST_BIG / us_read,
+	    us_copy == 0 ? 0 : (uint64_t) FB_MEMTEST_COPY / us_copy, sum & 0xff);
+}
+
+static void
+fb_memtest_later(thread_call_param_t, thread_call_param_t)
+{
+	uint64_t delay;
+
+	fb_memtest_cold(++gMemTestRuns == 1 ? "90 s after boot" : "180 s after boot");
+	if (gMemTestRuns == 1) {
+		nanoseconds_to_absolutetime(90 * NSEC_PER_SEC, &delay);
+		thread_call_enter_delayed(gMemTestCall, mach_absolute_time() + delay);
+	}
+}
 
 static void
 fb_memtest_one(const char * what, uint64_t phys, uint8_t * dst, const uint8_t * src)
@@ -106,6 +149,22 @@ fb_memtest(void)
 	    FB_MEMTEST_BYTES), src);
 	fb_memtest_one("RAM write-combined", ram, (uint8_t *) ml_io_map_wcomb((vm_offset_t) ram, FB_MEMTEST_BYTES), src);
 	fb_memtest_one("RAM cached", ram, cached, src);
+
+	IOBufferMemoryDescriptor * big = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
+	    FB_MEMTEST_BIG, PAGE_SIZE);
+	uint64_t delay;
+
+	gMemTestBig = big != NULL ? (uint8_t *) big->getBytesNoCopy() : NULL;
+	gMemTestSplash = (uint8_t *) ml_io_map_wcomb(0xfe800000ul, FB_MEMTEST_COPY);
+	gMemTestCall = thread_call_allocate(fb_memtest_later, NULL);
+	if (gMemTestBig == NULL || gMemTestSplash == NULL || gMemTestCall == NULL) {
+		IOLog("MiniIOMobileFramebuffer: memtest: no memory for the cold tests\n");
+		return;
+	}
+	memset(gMemTestBig, 0x5a, FB_MEMTEST_BIG);
+	fb_memtest_cold("at boot");
+	nanoseconds_to_absolutetime(90 * NSEC_PER_SEC, &delay);
+	thread_call_enter_delayed(gMemTestCall, mach_absolute_time() + delay);
 }
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
