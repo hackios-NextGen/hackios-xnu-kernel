@@ -499,11 +499,13 @@ bus_quiet(void)
 
 /*
  * Cold-boot calibration (wifi_cbc=1), which Android's cnss2 runs before every start of this chip (device tree
- * qcom,wlan-cbc-enabled) and ath12k never does: in place of ath12k's first request for the mode "mission", the
- * calibration report (the size of the CALDB segment, type 4, which the firmware fills), the mode "calibration" and
- * the CAL_DONE indication awaited (Android: about 8.3 s); then ath12k's request goes out as it came. wifi_cbc=2 also
- * asks for the mode "off" in between, as cnss2 does before it powers the chip down and up again. The messages are
- * cnss2's (wlan_firmware_service_v01.h); ath12k registers for CAL_DONE but has no handler for it.
+ * qcom,wlan-cbc-enabled) and ath12k never does. cnss2 asks for it right after FW_READY; the firmware refuses it
+ * (error 90) once ath12k has sent its logging and copy engine configuration for the mode "mission". So before the
+ * first of those (ath12k_qmi_firmware_start(): the WLAN INI request) goes out: the calibration report (the size of
+ * the CALDB segment, type 4, which the firmware fills), the mode "calibration" and the CAL_DONE indication awaited
+ * (Android: about 8.3 s); then ath12k's requests go out as they came. wifi_cbc=2 also asks for the mode "off" in
+ * between, as cnss2 does before it powers the chip down and up again. The messages are cnss2's
+ * (wlan_firmware_service_v01.h); ath12k registers for CAL_DONE but has no handler for it.
  */
 #define WLFW_CAL_REPORT_REQ		0x0026
 #define WLFW_CAL_REPORT_REQ_MAX_LEN	43
@@ -530,6 +532,17 @@ static const struct qmi_elem_info cal_report_req_ei[] = {
 
 struct cal_result {
 	struct qmi_response_type_v01 resp;
+};
+
+/* qmi.c's qmi_wlanfw_wlan_mode_req_msg_v01_ei, which is static there */
+static const struct qmi_elem_info cal_mode_req_ei[] = {
+	{ .data_type = QMI_UNSIGNED_4_BYTE, .elem_len = 1, .elem_size = sizeof(u32), .array_type = NO_ARRAY, .tlv_type = 0x01,
+	  .offset = offsetof(struct qmi_wlanfw_wlan_mode_req_msg_v01, mode) },
+	{ .data_type = QMI_OPT_FLAG, .elem_len = 1, .elem_size = sizeof(u8), .array_type = NO_ARRAY, .tlv_type = 0x10,
+	  .offset = offsetof(struct qmi_wlanfw_wlan_mode_req_msg_v01, hw_debug_valid) },
+	{ .data_type = QMI_UNSIGNED_1_BYTE, .elem_len = 1, .elem_size = sizeof(u8), .array_type = NO_ARRAY, .tlv_type = 0x10,
+	  .offset = offsetof(struct qmi_wlanfw_wlan_mode_req_msg_v01, hw_debug) },
+	{ .data_type = QMI_EOTI, .array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE },
 };
 
 static const struct qmi_elem_info cal_result_ei[] = {
@@ -562,7 +575,7 @@ cbc_send(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, int msg_id, size_t la
 }
 
 static void
-calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, size_t largest, const struct qmi_elem_info *mode_ei)
+calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq)
 {
 	struct ath12k_base *ab = probing;
 	struct cal_report_req report;
@@ -586,7 +599,8 @@ calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, size_t largest, cons
 	memset(&mode, 0, sizeof(mode));
 	mode.mode = 7;
 	mode.hw_debug_valid = 1;
-	if (cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, largest, mode_ei, &mode, "the mode \"calibration\"") != 0) {
+	if (cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, cal_mode_req_ei, &mode,
+	    "the mode \"calibration\"") != 0) {
 		return;
 	}
 	began = lx_os_nanoseconds();
@@ -597,14 +611,15 @@ calibrate(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, size_t largest, cons
 	    (lx_os_nanoseconds() - began) / 1000000ull);
 	if (lx_os_option("wifi_cbc") == 2) {
 		mode.mode = 4;
-		(void)cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, largest, mode_ei, &mode, "the mode \"off\"");
+		(void)cbc_send(qmi, sq, QMI_WLANFW_WLAN_MODE_REQ_V01, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, cal_mode_req_ei,
+		    &mode, "the mode \"off\"");
 	}
 }
 
 /*
  * A request of the driver's to the firmware, on its way out (linux/soc/qcom/qmi.h, ours): the mode
  * asked for is said, it being the line between the exchange and the radio's use. With wifi_cbc the
- * first "mission" waits for the calibration above.
+ * first start of the firmware waits for the calibration above.
  */
 int
 lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi_txn *txn, int msg_id, size_t largest,
@@ -612,13 +627,13 @@ lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi
 {
 	static bool calibrated;
 
+	if (msg_id == ATH12K_QMI_WLANFW_WLAN_INI_REQ_V01 && lx_os_option("wifi_cbc") != 0 && !calibrated) {
+		calibrated = true;
+		calibrate(qmi, sq);
+	}
 	if (msg_id == QMI_WLANFW_WLAN_MODE_REQ_V01) {
 		u32 mode = ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode;
 
-		if (mode == ATH12K_FIRMWARE_MODE_NORMAL && lx_os_option("wifi_cbc") != 0 && !calibrated) {
-			calibrated = true;
-			calibrate(qmi, sq, largest, ei);
-		}
 		lx_tell("lx: the firmware is asked for mode %u (0: mission, 4: off, 7: calibration)\n", mode);
 	}
 	return (qmi_send_request(qmi, sq, txn, msg_id, largest, ei, structure));
