@@ -4,9 +4,10 @@
  * When enabled on SM8750 dual-VIG split scanout (vig0 + vig1 -> lm0 + lm1), the presenter copies
  * the raw 1206x2622 BGRA8888 or l10r (BGR10A2) surface into splash_region A/B buffers and programs
  * vig0/vig1 QSEED3LITE scalers (scaler_blk at +0xa00, mainline Linux dpu_12_0_sm8750.h /
- * dpu_hw_util.c / dpu_hw_sspp.c) to scale 603+603 -> 578+578 horizontally and 2622 -> 2510
- * vertically in hardware. Any multi-layer swap, partial-rect swap, unsupported format, quiesce, or
- * poweroff restores the exact boot 1:1 1156x2510 register snapshot.
+ * dpu_hw_util.c / dpu_hw_sspp.c) to scale it to the panel in hardware: 603+603 -> 578+578 and
+ * 2622 -> 2510 on the REDMI K90, up to 640+640 and 2772 on the REDMI K100. Any multi-layer swap,
+ * partial-rect swap, unsupported format, quiesce, or poweroff restores the exact boot 1:1
+ * register snapshot.
  *
  * Included by MiniFramebufferFlip.inc (and directly by host unit tests with FB_DPU_SCALE_HOST_TEST).
  */
@@ -182,7 +183,7 @@ dpu_scale_plan(uint32_t src_w, uint32_t src_h, uint32_t dst_w0, uint32_t dst_w1,
 	if ((fmt != FLIP_FOURCC_BGRA && !is_l10r) || dst_w0 == 0 || dst_w1 == 0 || dst_h == 0) {
 		return false;
 	}
-	if (src_w < dst_w || src_h < dst_h || src_w > dst_w * 4u || src_h > dst_h * 4u) {
+	if (src_w * 2u < dst_w || src_h * 2u < dst_h || src_w > dst_w * 4u || src_h > dst_h * 4u) {
 		return false;
 	}
 	if (stride < src_w * 4u || (stride & 3u) != 0) {
@@ -191,8 +192,20 @@ dpu_scale_plan(uint32_t src_w, uint32_t src_h, uint32_t dst_w0, uint32_t dst_w1,
 
 	uint32_t step_h = (uint32_t) (((uint64_t) src_w << FLIP_QSEED3_PHASE_SHIFT) / dst_w);
 	uint32_t step_v = (uint32_t) (((uint64_t) src_h << FLIP_QSEED3_PHASE_SHIFT) / dst_h);
-	int64_t init_x0 = (int64_t) (step_h - FLIP_QSEED3_PHASE_UNIT) / 2;
-	int64_t init_y = (int64_t) (step_v - FLIP_QSEED3_PHASE_UNIT) / 2;
+	/*
+	 * Downscaling starts each pipe half a step in, at the centre of the first output pixel. On a
+	 * panel larger than the picture (the REDMI K100's 1280x2772) that start would fall before the
+	 * first source pixel; start at phase 0 there, as Linux's _dpu_plane_setup_scaler3() always does.
+	 */
+	int64_t init_x0 = ((int64_t) step_h - FLIP_QSEED3_PHASE_UNIT) / 2;
+	int64_t init_y = ((int64_t) step_v - FLIP_QSEED3_PHASE_UNIT) / 2;
+
+	if (init_x0 < 0) {
+		init_x0 = 0;
+	}
+	if (init_y < 0) {
+		init_y = 0;
+	}
 	int64_t seam_pos = init_x0 + (int64_t) dst_w0 * (int64_t) step_h;
 	uint32_t split_x = (uint32_t) (seam_pos >> FLIP_QSEED3_PHASE_SHIFT);
 	int64_t init_x1 = seam_pos - ((int64_t) split_x << FLIP_QSEED3_PHASE_SHIFT);
