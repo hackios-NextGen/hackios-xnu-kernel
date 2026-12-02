@@ -802,6 +802,16 @@ lx_start(void)
 	}
 	lx_pause_ms(1000);			/* (for what the firmware says unasked once it is ready) */
 	say_radio(ab);
+	if (lx_os_option("wifi_hw_mode") != 0) {
+		/*
+		 * A test: core.c puts the chip in DBS (1) once WMI is ready; wifi_hw_mode=N+1 asks for mode N instead (0 single
+		 * MAC, 5 DBS or SBS, as the firmware lists them), to see which MAC each band's channels end up on.
+		 */
+		unsigned mode = lx_os_option("wifi_hw_mode") - 1;
+
+		ret = ath12k_wmi_set_hw_mode(ab, (enum wmi_host_hw_mode_config_type)mode);
+		printf("lx: wifi_hw_mode: hardware mode %u asked for: %d\n", mode, ret);
+	}
 
 	driver = ab;
 	if (lx_os_option("wifi_station")) {

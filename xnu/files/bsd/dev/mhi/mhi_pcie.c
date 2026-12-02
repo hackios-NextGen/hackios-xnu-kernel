@@ -1006,7 +1006,10 @@ mhi_pcie_radio_file(const char *name, uint64_t *size)
 		(void)PE_parse_boot_argn("pcie_bdf", board, sizeof(board));
 		file = board;
 	} else if (strcmp(last, "regdb.bin") == 0) {
-		file = "regdb.bin";
+		static char regdb[32] = "regdb.bin";
+
+		(void)PE_parse_boot_argn("pcie_regdb", regdb, sizeof(regdb));    /* (Android loads regdb_xiaomi.bin) */
+		file = regdb;
 	} else if (strcmp(last, "m3.bin") == 0) {
 		(void)PE_parse_boot_argn("pcie_fw", &firmware, sizeof(firmware));
 		file = firmware == 3 ? "lfw-m3.bin" : "phy_ucode20.elf";
