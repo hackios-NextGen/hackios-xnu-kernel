@@ -1,6 +1,6 @@
 # hackios-xnu-kernel（REDMI K100 移植分支 `k100`）
 
-本仓库是 [HackiOS K100 移植](https://github.com/GzSakura1338/hackios-redmi-k90-annibale)的内核部分：XNU 12377 的补丁与驱动、驻留 loader、loader 镜像的装配脚本、ath12k 的 LinuxKPI 层，以及 iOS 26 的 Metal 驱动。默认分支 `k100` 基于 [iola1999/hackios-xnu-kernel](https://github.com/iola1999/hackios-xnu-kernel) 的 v0.2.6（REDMI K90 移植），加上 REDMI K100（SM8750，代号 `warsaw`）需要的改动。使用方法和当前进展见顶层仓库。
+本仓库是 [HackiOS K100 移植](https://github.com/hackios-NextGen/hackios-redmi-k90-annibale)的内核部分：XNU 12377 的补丁与驱动、驻留 loader、loader 镜像的装配脚本、ath12k 的 LinuxKPI 层，以及 iOS 26 的 Metal 驱动。默认分支 `k100` 基于 [iola1999/hackios-xnu-kernel](https://github.com/iola1999/hackios-xnu-kernel) 的 v0.2.6（REDMI K90 移植），加上 REDMI K100（SM8750，代号 `warsaw`）需要的改动。使用方法和当前进展见顶层仓库。
 
 K90 移植 fork 自 OOSEX GANG 的 [hackios-xnu-kernel](https://github.com/oosexgang/hackios-xnu-kernel)，本仓库保留两者的 Git 历史。
 
@@ -42,7 +42,7 @@ xnu26/build-macos.sh                          # 构建内核
 - 产物是 `xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837`。
 - `xnu26/apply.sh` 在构建树已存在时直接退出；构建树里的修改用 `xnu26/export.sh` 导回仓库。
 - loader：`EXTRA_CFLAGS=-DDIRECT_PHONE_PLAT xnuloader/build.sh`，产物是 `xnuloader/loader-phone.efi`。
-- loader 镜像：`xnuloader/mkpayload.py` 封装载荷，`mkxnuimg.py` 把 BootShim、UEFI、载荷和设备树装配成 Android boot 镜像。步骤见顶层 [annibale UEFI 与 loader 镜像构建](https://github.com/GzSakura1338/hackios-redmi-k90-annibale/blob/k100/docs/analysis/annibale-uefi-build.md)。
+- loader 镜像：`xnuloader/mkpayload.py` 封装载荷，`mkxnuimg.py` 把 BootShim、UEFI、载荷和设备树装配成 Android boot 镜像。步骤见顶层 [annibale UEFI 与 loader 镜像构建](https://github.com/hackios-NextGen/hackios-redmi-k90-annibale/blob/k100/docs/analysis/annibale-uefi-build.md)。
 - K100 的 UEFI 平台包 `warsawPkg` 尚未公开；K90 的 UEFI 源码在 [hackios-mu-silicium](https://github.com/iola1999/hackios-mu-silicium) 的 `k90-port`，克隆到 `Mu-Silicium/`。
 
 ### 2.3 不重刷 boot 分区的测试
@@ -53,7 +53,7 @@ xnu26/build-macos.sh                          # 构建内核
 2. 先让 loader 回到 `idle`。
 3. 用 `fastboot -s xnuloader stage` 上传载荷，再执行 `oem run`。
 
-测量时用 `oem sh` 让手机上的 `anntouch` 合成手势，再从 `oem log` 解析帧率。规则见顶层 [AGENTS.md 第 9 节](https://github.com/GzSakura1338/hackios-redmi-k90-annibale/blob/k100/AGENTS.md#9-性能排查与真机迭代效率必须遵守)。
+测量时用 `oem sh` 让手机上的 `anntouch` 合成手势，再从 `oem log` 解析帧率。规则见顶层 [AGENTS.md 第 9 节](https://github.com/hackios-NextGen/hackios-redmi-k90-annibale/blob/k100/AGENTS.md#9-性能排查与真机迭代效率必须遵守)。
 
 ## 3. 目录
 
