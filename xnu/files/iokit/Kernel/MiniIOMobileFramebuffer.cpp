@@ -282,6 +282,8 @@ static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
  * DDR rate the boot loader left. 0 (the default) asks for nothing.
  */
 static TUNABLE(uint32_t, gDdrMBps, "fb_ddr_mbps", 0);
+/* Boot-arg fb_prof=1: every 64 DPU-scaled frames, their mean copy time and how fast their source reads back. */
+static TUNABLE(uint32_t, gProf, "fb_prof", 0);
 static TUNABLE(uint32_t, gRows, "fb_rows", 1);           /* draw only the rows that changed: see dirtyBand() */
 #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
 static TUNABLE(uint32_t, gQueue, "fb_queue", 1);
@@ -438,6 +440,7 @@ public:
 	uint32_t        fRowHashSize, fRowHashRows;
 	uint32_t        fRowSeq, fAllChangedSeq, fBufferSeq[2];
 	int32_t         fRowHashGeometry[8];
+	uint64_t        fProfCopy, fProfFrames;     /* fb_prof */
 	uint64_t        fBandAt;                /* when the frame before came; frames in a row that changed whole, frames unhashed since */
 	uint32_t        fWholeFrames, fUnhashed, fStatUnhashed, fLastChangedRows;
 	bool            fSingleLayer;           /* this frame is one surface, in the bottom layer */

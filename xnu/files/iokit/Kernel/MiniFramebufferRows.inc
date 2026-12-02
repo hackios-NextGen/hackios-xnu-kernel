@@ -521,6 +521,8 @@ IOMobileFramebuffer::drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, in
 		}
 		return false;
 	}
+	uint64_t prof0 = mach_absolute_time();
+
 	if (fThreads > 1 && fHelpersStarted + 1 == fThreads && sh >= DRAW_MIN_PARALLEL_ROWS) {
 		RowJob job = {};
 
@@ -538,6 +540,25 @@ IOMobileFramebuffer::drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, in
 	} else {
 		dpu_scale_copy_rows(fBase, s->pixels(), s->info.bytesPerRow, copyStride,
 		    sx, sy, 0, sh, wholeSurf);
+	}
+	if (gProf != 0) {
+		fProfCopy += mach_absolute_time() - prof0;
+		if (++fProfFrames % 64 == 0) {
+			const uint64_t * words = (const uint64_t *) (const void *) s->pixels();
+			size_t n = ((size_t) sh * s->info.bytesPerRow) / 8;
+			uint64_t sum = 0, r0 = mach_absolute_time(), us_read;
+
+			for (size_t i = 0; i < n; i++) {
+				sum += words[i];
+			}
+			us_read = micros(mach_absolute_time() - r0);
+			IOLog("MiniIOMobileFramebuffer: prof: %llu frames, copy %llu us each; surface %u (%s, %ux%u, %u a row) "
+			    "read again at %llu MB/s (%llx)\n", fProfFrames, micros(fProfCopy) / 64, s->sid,
+			    s->client != NULL ? "wrapped client memory" : s->backing != NULL ? "child of a surface" : "own memory",
+			    s->info.width, s->info.height, s->info.bytesPerRow,
+			    us_read == 0 ? 0 : (uint64_t) n * 8 / us_read, sum & 0xff);
+			fProfCopy = 0;
+		}
 	}
 	/* the copy is the whole display (flip_dpu_scale_prepare): the island on it, scaled with it */
 	islandMask(&fIslandCopy, (uint32_t) sw, (uint32_t) sh);
