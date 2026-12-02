@@ -726,8 +726,13 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 	}
 	contexts(ctx_pa);
 	mhi_pcie_pause("step 7: the boot loader through BHI");
+	/* (each boot its own sequence numbers, as Linux takes a random one each time: a second boot is not to take
+	 * what the first left in the status registers for its own) */
+	static unsigned boots;
+	uint64_t said = 0;
+
 	phase = mhi_boot_begin(&boot, 0, seg_pa[0], MIN(SEGMENT, size), table_pa,
-	    entries * (uint32_t)sizeof(MhiBhieEntry), 0x5eed);
+	    entries * (uint32_t)sizeof(MhiBhieEntry), 0x5eed + 0x111 * boots++);
 	printf("pcie: step 7: boot loader asked for (execution environment %u, state %u): %s\n", boot.ee, boot.state,
 	    phases[phase]);
 	last = phase;
@@ -749,6 +754,12 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 			since = uptime_ms();
 		} else if (uptime_ms() - since > PHASE_LIMIT_MS) {
 			phase = mhi_boot_timeout(&boot);
+		}
+		if (boots > 1 && uptime_ms() - start >= said + 1000) {
+			said = uptime_ms() - start;
+			printf("pcie: step 7: (boot %u) at %llu ms %s: MHI status %#x, execution environment %u, BHI status %#x, "
+			    "BHIe status %#x, sequence %#x\n", boots, said, phases[MIN(phase, 9u)], rd(bar + 0x48), mhi_boot_ee(&boot),
+			    rd(bar + boot.bhi + 0x2c), rd(bar + boot.bhie + MHI_BHIE_TXVECSTATUS), boot.seq);
 		}
 		ms(5);
 	}
