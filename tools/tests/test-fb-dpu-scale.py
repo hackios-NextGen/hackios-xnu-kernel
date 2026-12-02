@@ -8,9 +8,11 @@ Compiles MiniFramebufferDpuScale.inc directly against a mock MMIO register space
      SW_PIX_EXT_*_REQ_PIXELS, and fast-path 0-MMIO-write repeat frame.
   3. 1206x2622 -> 1156x2510 (l10r BGR10A2): SSPP_SRC_FORMAT DX bit (0x000277ff),
      QSEED3_OP_MODE 10-bit (BIT(14) cleared), unpack_pattern preserved.
-  4. Fallback guards (upscaling, partial dst rect, oversized stride, unsupported fourcc).
+  4. Fallback guards (upscaling past 2x, partial dst rect, oversized stride, unsupported fourcc).
   5. Quiesce and poweroff restore exact saved boot 1156x2510 1:1 registers and downscale/convert
      active l10r/BGRA frame into buffer A (0xfc800000).
+  6. REDMI K100 1206x2622 -> 1280x2772 upscale (640+640 boot split): start phases 0, the second
+     pipe's phase inside one step, seam continuity, boot restore.
 """
 import os
 import subprocess
@@ -275,8 +277,8 @@ static void test_guards_and_quiesce(void) {
     dpu_scale_init();
     assert(dpuScale.capable);
 
-    /* Reject upscaling, partial rect, unsupported fourcc, oversized stride */
-    assert(!flip_config_scale(6, 8, 6 * 4, FLIP_FOURCC_BGRA));
+    /* Reject upscaling past 2x, partial rect, unsupported fourcc, oversized stride */
+    assert(!flip_config_scale(3, 6, 3 * 4, FLIP_FOURCC_BGRA));
     assert(!flip_config_scale(12, 8, 12 * 4, 0x52474241u)); /* 'RGBA' unsupported */
     assert(!flip_config_scale(12, 8, 1024, FLIP_FOURCC_BGRA)); /* 8*1024 > slot_bytes */
     assert(!flip_dpu_scale_draw(bufB, surf, 12, 8, 12 * 4, FLIP_FOURCC_BGRA,
@@ -386,12 +388,77 @@ static void test_scanout_mode_and_striped_copy(void) {
     printf("  [PASS] live scanout metadata + striped dpu_scale_copy_rows + fallback\n");
 }
 
+static void test_k100_upscale(void) {
+    seed_k90_boot_regs();
+    const uint32_t sz_half = (2772u << 16) | 640u;
+    for (unsigned p = 0; p < 2; p++) {
+        uint32_t b = FLIP_MDP + flipPipe[p].base;
+        gMmio[(b + FLIP_SSPP_SRC_SIZE) / 4u] = sz_half;
+        gMmio[(b + FLIP_SSPP_SRC_XY) / 4u] = (p == 0) ? 0u : 640u;
+        gMmio[(b + FLIP_SSPP_OUT_SIZE) / 4u] = sz_half;
+        gMmio[(b + FLIP_SSPP_OUT_XY) / 4u] = (p == 0) ? 0u : 640u;
+        gMmio[(b + FLIP_SSPP_YSTRIDE0) / 4u] = 1280u * 4u;
+        gMmio[(b + FLIP_SSPP_SW_PIX_EXT_C0_REQ) / 4u] = sz_half;
+        gMmio[(b + FLIP_SSPP_SW_PIX_EXT_C1C2_REQ) / 4u] = sz_half;
+        gMmio[(b + FLIP_SSPP_SW_PIX_EXT_C3_REQ) / 4u] = sz_half;
+    }
+    flip.bytes = 1280u * 4u * 2772u;
+    flip.rows = 2772u;
+    uint32_t boot_snapshot[MOCK_MMIO_WORDS];
+    memcpy(boot_snapshot, gMmio, sizeof(boot_snapshot));
+
+    gDpuScale = 1;
+    dpu_scale_init();
+    assert(dpuScale.capable);
+    assert(dpuScale.dst_w[0] == 640 && dpuScale.dst_w[1] == 640 && dpuScale.dst_h == 2772);
+
+    uint32_t stride = 4864u;
+    assert(flip_config_scale(1206, 2622, stride, FLIP_FOURCC_BGRA));
+    assert(dpuScale.active);
+
+    uint32_t step_h = (uint32_t)(((uint64_t)1206 << 21) / 1280);
+    uint32_t step_v = (uint32_t)(((uint64_t)2622 << 21) / 2772);
+    assert(step_h < (1u << 21) && step_v < (1u << 21));
+    int64_t seam_pos = 640LL * (int64_t)step_h;
+    uint32_t split = (uint32_t)(seam_pos >> 21);
+    uint32_t init_x1 = (uint32_t)(seam_pos - ((int64_t)split << 21));
+    assert(split > 0 && split < 1206);
+
+    for (unsigned p = 0; p < 2; p++) {
+        uint32_t b = FLIP_MDP + flipPipe[p].base;
+        uint32_t q = b + FLIP_QSEED3_OFFSET;
+        uint32_t exp_src_sz = (2622u << 16) | (p == 0 ? split : 1206u - split);
+        uint32_t exp_dst_sz = (2772u << 16) | 640u;
+        assert(flip_rd(b + FLIP_SSPP_SRC_SIZE) == exp_src_sz);
+        assert(flip_rd(b + FLIP_SSPP_SRC_XY) == (p == 0 ? 0u : split));
+        assert(flip_rd(b + FLIP_SSPP_OUT_SIZE) == exp_dst_sz);
+        assert(flip_rd(b + FLIP_SSPP_OUT_XY) == (p == 0 ? 0u : 640u));
+        assert(flip_rd(q + FLIP_QSEED3_PHASE_STEP_Y_H) == step_h);
+        assert(flip_rd(q + FLIP_QSEED3_PHASE_STEP_Y_V) == step_v);
+        assert(flip_rd(q + FLIP_QSEED3_PHASE_INIT_Y_H) == (p == 0 ? 0u : init_x1));
+        assert(flip_rd(q + FLIP_QSEED3_PHASE_INIT_Y_H) < (1u << 21));
+        assert(flip_rd(q + FLIP_QSEED3_PHASE_INIT_Y_V) == 0u);
+        assert(flip_rd(q + FLIP_QSEED3_SRC_SIZE_Y_RGB_A) == exp_src_sz);
+        assert(flip_rd(q + FLIP_QSEED3_DST_SIZE) == exp_dst_sz);
+        assert(flip_rd(q + FLIP_QSEED3_OP_MODE) == 0xa0034401u);
+    }
+    int64_t left_last = 639LL * (int64_t)step_h;
+    int64_t right_first = ((int64_t)split << 21) + (int64_t)init_x1;
+    assert(right_first - left_last == (int64_t)step_h);
+
+    flip_restore_boot_scale();
+    assert(!dpuScale.active);
+    assert(memcmp(boot_snapshot, gMmio, sizeof(boot_snapshot)) == 0);
+    printf("  [PASS] K100 1206x2622 -> 1280x2772 upscale: phases, seam, boot restore\n");
+}
+
 int main(void) {
     test_default_off();
     test_bgra_and_l10r_programming();
     test_guards_and_quiesce();
     test_scanout_mode_and_striped_copy();
-    printf("MiniFramebufferDpuScale host tests: PASS (4/4)\n");
+    test_k100_upscale();
+    printf("MiniFramebufferDpuScale host tests: PASS (5/5)\n");
     return 0;
 }
 '''
