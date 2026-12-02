@@ -364,6 +364,37 @@ dp_irq_handler(__unused void *context)
 	lx_pci_wake_rings();
 }
 
+/*
+ * ath12k (reg.c: ath12k_regd_update()) lets a radio that also has 6 GHz reach as far into 5 GHz as the country's
+ * 6 GHz rules go, not its 5 GHz rules. A country without 6 GHz (CN) so leaves the radio 2.4 GHz alone in the channel
+ * list the firmware is given when the radio starts (ath12k_reg_update_chan_list()), and each scan of 5 GHz
+ * channels fails to start (scan event "start failed", reason 4). The 5 GHz rules' end is put back each pass, after
+ * ath12k has worked the range out again for a new country, long before the radio is next started.
+ */
+static void
+freq_range_5ghz(struct ath12k_base *ab)
+{
+	static bool said;
+
+	for (int i = 0; i < ab->num_radios && i < MAX_RADIOS; i++) {
+		struct ath12k *ar = ab->pdevs[i].ar;
+		u32 end;
+
+		if (ar == NULL || !ar->supports_6ghz || ab->reg_freq_5ghz.end_freq == 0 || ar->freq_range.end_freq == 0) {
+			continue;
+		}
+		end = MHZ_TO_KHZ(ab->reg_freq_5ghz.end_freq);
+		if (ar->freq_range.end_freq < end) {
+			if (!said) {
+				said = true;
+				printf("lx: the radio's range ends at %u MHz, its country's 5 GHz rules at %u: 5 GHz is put back\n",
+				    ar->freq_range.end_freq / 1000, ab->reg_freq_5ghz.end_freq);
+			}
+			ar->freq_range.end_freq = end;
+		}
+	}
+}
+
 static void
 bus_looks(void *argument)
 {
@@ -393,6 +424,7 @@ bus_looks(void *argument)
 		if (no_11d) {
 			clear_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map);
 		}
+		freq_range_5ghz(ab);
 		for (unsigned i = 0; i < ab->hw_params->ce_count && i < nitems(ce_locks); i++) {
 			spin_lock_bh(&ce_locks[i]);
 			ath12k_ce_per_engine_service(ab, i);
