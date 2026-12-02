@@ -29,6 +29,14 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
           mkdir -p out
 
+      - name: Framebuffer host tests
+        run: |
+          for t in test-fb-dpu-scale test-fb-island test-fb-flip-rows; do
+            echo "== $t"
+            python3 tools/tests/$t.py > out/$t.log 2>&1 || { tail -60 out/$t.log; exit 1; }
+            tail -3 out/$t.log
+          done
+
       - uses: actions/cache@v4
         with:
           path: |
