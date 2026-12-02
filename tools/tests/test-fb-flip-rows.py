@@ -156,6 +156,8 @@ public:
     uint64_t fHelperGeneration = 0;
     uint32_t *fHelperBlend[7] = { NULL };
     struct fb_island_mask fIsland = {}, fIslandCopy = {};
+    uint32_t *fIslandRow = NULL;
+    uint32_t fIslandRowSize = 0;
     bool fIslandFresh = false;
 
     void islandMask(struct fb_island_mask *m, uint32_t gw, uint32_t gh);

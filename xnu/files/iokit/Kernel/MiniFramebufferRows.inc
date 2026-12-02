@@ -540,10 +540,33 @@ IOMobileFramebuffer::drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, in
 		    sx, sy, 0, sh, wholeSurf);
 	}
 	/* the copy is the whole display (flip_dpu_scale_prepare): the island on it, scaled with it */
+	/*
+	 * The island is dimmed in a cached row taken from the source, and only written to the copy: fBase is
+	 * write-combined, and reading its ~47 000 island pixels back cost 15 ms a frame (REDMI K100, fb_prof).
+	 */
 	islandMask(&fIslandCopy, (uint32_t) sw, (uint32_t) sh);
+	if (fIslandCopy.h > 0 && fIslandRowSize < (uint32_t) sw) {
+		if (fIslandRow != NULL) {
+			IODelete(fIslandRow, uint32_t, fIslandRowSize);
+		}
+		fIslandRowSize = (uint32_t) sw;
+		fIslandRow = IONew(uint32_t, fIslandRowSize);
+		fIslandRowSize = fIslandRow != NULL ? fIslandRowSize : 0;
+	}
+	bool l10r = s->info.pixelFormat == FOURCC('l', '1', '0', 'r');
+	size_t at = (size_t) fIslandCopy.x0 * 4u, len = (size_t) fIslandCopy.w * 4u;
+
 	for (int32_t y = fIslandCopy.y0; y < fIslandCopy.y0 + fIslandCopy.h; y++) {
-		fb_island_row(&fIslandCopy, y, (uint32_t *) (void *) (fBase + (size_t) y * copyStride),
-		    s->info.pixelFormat == FOURCC('l', '1', '0', 'r'));
+		uint8_t * row = fBase + (size_t) y * copyStride;
+
+		if (fIslandRow == NULL) {
+			fb_island_row(&fIslandCopy, y, (uint32_t *) (void *) row, l10r);
+			continue;
+		}
+		memcpy((uint8_t *) fIslandRow + at, s->pixels() + (size_t) (sy + y) * s->info.bytesPerRow + (size_t) sx * 4u + at,
+		    len);
+		fb_island_row(&fIslandCopy, y, fIslandRow, l10r);
+		memcpy(row + at, (uint8_t *) fIslandRow + at, len);
 	}
 	flip_dpu_scale_finish();
 	return true;
