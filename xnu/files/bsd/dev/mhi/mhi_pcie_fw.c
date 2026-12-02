@@ -452,11 +452,13 @@ contexts(uint64_t pa)
 	}
 }
 
+/* how far each event ring has been answered: cleared for every boot (a second boot's ring starts over) */
+static uint64_t acked[EVENT_RINGS];
+
 /* the host's half of the event rings: what the device posted is taken, the ring given back (UniXNU eventAck) */
 static unsigned
 events_ack(void)
 {
-	static uint64_t acked[EVENT_RINGS];
 	uint32_t erdb = rd(bar + 0x20);
 	unsigned moved = 0;
 
@@ -724,6 +726,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
 		printf("pcie: step 7: MHI registers out of shape (BHI %#x, BHIe %#x)\n", rd(bar + 0x28), rd(bar + 0x2c));
 		return false;
 	}
+	bzero(acked, sizeof(acked));
 	contexts(ctx_pa);
 	mhi_pcie_pause("step 7: the boot loader through BHI");
 	/* (each boot its own sequence numbers, as Linux takes a random one each time: a second boot is not to take
