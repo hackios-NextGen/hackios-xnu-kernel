@@ -680,7 +680,7 @@ ui_draw_menu(int choice, int countdown, int user_interacted)
 	int tw = ui_measure_text_ex(title, 32, 3, 0);
 	ui_draw_text_ex(((int)SCREEN.width - tw) / 2, 376, title, 3, 32, UI_WHITE, UI_BG, 0, 1);
 
-	const char *sub = "REDMI K90  -  Select Boot System";
+	const char *sub = "REDMI K100  -  Select Boot System";
 	int sw = ui_measure_text_ex(sub, 40, 2, 0);
 	ui_draw_text_ex(((int)SCREEN.width - sw) / 2, 442, sub, 2, 40, UI_TEXT_SEC, UI_BG, 0, 0);
 	usb_poll_command();
