@@ -1,0 +1,62 @@
+name: kernel
+
+on:
+  push:
+    branches: [k100]
+  workflow_dispatch:
+
+jobs:
+  xnu12377:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install make
+          gmake --version | head -1
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\nexec sysctl -n hw.ncpu\n' > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          mkdir -p out
+
+      - name: XNU sources and patches
+        run: xnu26/apply.sh
+
+      - name: Dependencies, stage 1
+        run: xnu26/deps-macos.sh --stage1
+
+      - name: Kernel headers
+        run: xnu26/build-macos.sh exporthdrs installhdrs > out/headers.log 2>&1 || { tail -200 out/headers.log; exit 1; }
+
+      - name: Dependencies, stage 2
+        run: xnu26/deps-macos.sh --stage2
+
+      - name: Kernel
+        run: |
+          xnu26/build-macos.sh > out/xnu26-build.log 2>&1 || { tail -300 out/xnu26-build.log; exit 1; }
+          cp xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837 out/xnu12377-k100.bin
+          shasum -a 256 out/xnu12377-k100.bin
+          strings out/xnu12377-k100.bin | grep -m1 "Darwin Kernel Version"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xnu12377-k100-${{ matrix.runner }}
+          path: out/xnu12377-k100.bin
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs-${{ matrix.runner }}
+          path: out/*.log
+          if-no-files-found: ignore
