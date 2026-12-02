@@ -370,6 +370,7 @@ bus_looks(void *argument)
 	struct ath12k_base *ab = argument;
 	unsigned long long said = lx_os_nanoseconds();
 	unsigned active_loops = 0;
+	bool no_11d = lx_os_option("wifi_11d") == 0;
 
 	bus.looks = true;
 	while (bus.looking) {
@@ -383,6 +384,15 @@ bus_looks(void *argument)
 		}
 		bus.in_pass = true;
 		wmi_rx_wrap(ab);
+		/*
+		 * No 11d scans: with the service, ath12k starts one with every scan of a station vdev that has just been
+		 * made, and the scans of a station without a network each get a new vdev. The firmware runs the 11d scan
+		 * first, every channel, about 5.6 s, so each of wifid's scans took about 7 s. The bit comes with the
+		 * service ready events; it is taken away again on every pass, long before the first vdev.
+		 */
+		if (no_11d) {
+			clear_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map);
+		}
 		for (unsigned i = 0; i < ab->hw_params->ce_count && i < nitems(ce_locks); i++) {
 			spin_lock_bh(&ce_locks[i]);
 			ath12k_ce_per_engine_service(ab, i);
@@ -694,6 +704,16 @@ probe(struct ath12k_base **out)
 		 */
 		ab->single_chip_mlo_support = true;
 		printf("lx: wifi_mlo=1: single-chip MLO, max_mlo_peer %u\n", ab->hw_params->max_mlo_peer);
+	}
+	if (lx_os_option("wifi_11d") == 0) {
+		/*
+		 * The country is given, not looked for: ath12k sends ab->new_alpha2 when it registers the radio
+		 * (mac.c: ath12k_mac_hw_register(), as it does after an 11d scan has found one). CN, which is also what
+		 * the kernel tells iOS (bsd/dev/annibale/annibale_apple80211.c, COUNTRY_CODE). The 11d scans are off
+		 * (bus_looks()). wifi_11d=1: the board file's country (US) until an 11d scan finds another.
+		 */
+		memcpy(ab->new_alpha2, "CN", 2);
+		printf("lx: the radio's country is CN, without 11d scans (wifi_11d=1: as the board file says, then 11d)\n");
 	}
 	/* pci.c: ath12k_pci_init_qmi_ce_config() */
 	ab->qmi.ce_cfg.tgt_ce = ab->hw_params->target_ce_config;

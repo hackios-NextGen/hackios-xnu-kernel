@@ -382,6 +382,9 @@ annibale_sta_ask_power(bool on)
 int
 annibale_sta_ask_scan(const struct annibale_sta_scan *what)
 {
+	static unsigned dropped;
+	bool drop = false;
+
 	lck_mtx_lock(&sta_lock);
 	if (sta_ops == NULL || !sta_on) {
 		lck_mtx_unlock(&sta_lock);
@@ -391,11 +394,15 @@ annibale_sta_ask_scan(const struct annibale_sta_scan *what)
 	if (asked_scans_count == ASKED_SCANS_MOST) {
 		asked_scans_head = (asked_scans_head + 1) % ASKED_SCANS_MOST;
 		asked_scans_count--;
+		drop = true;
 	}
 	asked_scans[(asked_scans_head + asked_scans_count) % ASKED_SCANS_MOST] = *what;
 	asked_scans_count++;
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
+	if (drop && dropped++ < 50) {
+		annibale_wifi_tell("wifi: %u scans wait already: the one asked for longest ago is dropped\n", ASKED_SCANS_MOST);
+	}
 	return 0;
 }
 
