@@ -292,6 +292,24 @@ channel_frequency(const struct apple80211_channel *channel)
 	return low ? (channel->channel == 14 ? 2484 : 2407 + 5 * channel->channel) : 5000 + 5 * channel->channel;
 }
 
+/*
+ * The radio's channels that these fields can carry: 2.4 and 5 GHz. channel_fill() would make a 6 GHz channel a
+ * 5 GHz one numbered from 191 on, a byte wide in CHANNELS_INFO the number of some other channel; and where
+ * the country leaves 6 GHz open (US, the board file's) they were 58 of the 96 channels said.
+ */
+static unsigned
+radio_channels(struct annibale_sta_channel *channels, unsigned most)
+{
+	unsigned count = annibale_sta_channels(channels, most), kept = 0;
+
+	for (unsigned i = 0; i < count; i++) {
+		if (channels[i].frequency < 5925) {
+			channels[kept++] = channels[i];
+		}
+	}
+	return kept;
+}
+
 static void
 channel_fill(struct apple80211_channel *channel, unsigned frequency, unsigned flags)
 {
@@ -420,9 +438,10 @@ get(struct apple80211req *request)
 		return give(request, &answer, sizeof(answer));
 	}
 	case 14: {                              /* PHY_MODE: 802.11a/b/g/n/ac/ax */
+		/* (0x1fc has b, g, n, the two turbo modes, ac and ax; wifi_11a=1 adds a, 0x2) */
 		struct {
 			uint32_t version, supported, active;
-		} answer = { .version = 1, .supported = 0x1fcu, .active = 0x80u };
+		} answer = { .version = 1, .supported = 0x1fcu | (annibale_wifi_option("wifi_11a") == 1 ? 0x2u : 0), .active = 0x80u };
 
 		request->req_val = 0x80;
 		return give(request, &answer, sizeof(answer));
@@ -464,7 +483,7 @@ get(struct apple80211req *request)
 	case 254: {                             /* the channels the radio may tune to */
 		struct apple80211_channels *answer;
 		struct annibale_sta_channel channels[96];
-		unsigned count = annibale_sta_channels(channels, 96);
+		unsigned count = radio_channels(channels, 96);
 
 		if (count == 0 || (answer = kalloc_data(sizeof(*answer), Z_WAITOK | Z_ZERO)) == NULL) {
 			return count == 0 ? ENXIO : ENOMEM;
@@ -481,7 +500,7 @@ get(struct apple80211req *request)
 	case 207: {                             /* ... and more of each */
 		struct apple80211_channels_info *answer;
 		struct annibale_sta_channel channels[96];
-		unsigned count = annibale_sta_channels(channels, 96);
+		unsigned count = radio_channels(channels, 96);
 
 		if (count == 0 || (answer = kalloc_data(sizeof(*answer), Z_WAITOK | Z_ZERO)) == NULL) {
 			return count == 0 ? ENXIO : ENOMEM;
@@ -650,6 +669,31 @@ get(struct apple80211req *request)
 
 /* ---- set ---------------------------------------------------------------------------------------------- */
 
+/*
+ * Each scan asked for, with its channels (2.4 GHz from 1 to 14, 5 GHz from 36 on): the line of every request
+ * stops after the first 800 requests, which wifid's polling of CURRENT_NETWORK uses up within a minute or two.
+ */
+static void
+say_scan(const struct apple80211_scan_request *asked, int error)
+{
+	static unsigned said;
+	char who[32] = "?", list[200] = "";
+	size_t at = 0;
+	unsigned shown = 0;
+
+	if (said >= 400) {
+		return;
+	}
+	said++;
+	proc_selfname(who, sizeof(who));
+	for (; shown < asked->channel_count && shown < 400 && at + 8 < sizeof(list); shown++) {
+		at += snprintf(list + at, sizeof(list) - at, "%s%u", shown == 0 ? "" : ",", asked->channels[shown].channel);
+	}
+	printf("apple80211: %s asks for a scan: type %u, %s, %u channels (%s%s), %u ms on each, a name of %u bytes, flags %#llx: %d\n",
+	    who, asked->scan_type, asked->scan_type == 2 ? "listening" : "asking", asked->channel_count, asked->channel_count == 0 ?
+	    "all" : list, shown < asked->channel_count ? ",..." : "", asked->dwell_ms, asked->ssid_length, asked->flags, error);
+}
+
 static int
 set_scan(const struct apple80211req *request, char *said, size_t said_size)
 {
@@ -697,6 +741,7 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 		lck_mtx_unlock(&apple80211_lock);
 		error = annibale_sta_ask_scan(what);
 	}
+	say_scan(asked, error);
 out:
 	if (asked != NULL) {
 		kfree_data(asked, sizeof(*asked));
