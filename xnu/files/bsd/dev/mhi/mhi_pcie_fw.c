@@ -1109,4 +1109,15 @@ mhi_pcie_ipcr_stop(void)
 	if (counts.peer != 0 && counts.peer != UINT32_MAX) {
 		annibale_qrtr_node_gone(counts.peer);
 	}
+	/*
+	 * MHI taken down first, as Linux's mhi_power_down() does before ath12k pulses the SoC's global reset: the host asks
+	 * for RESET and waits for the device to clear the bit and report state RESET. Without it the boot loader of the
+	 * second boot reached M0 and never took the image over BHIe.
+	 */
+	wr(bar + 0x38, 2);
+	for (start = uptime_ms(); uptime_ms() - start < 1000 && ((rd(bar + 0x38) & 2) || ((rd(bar + 0x48) >> 8) & 0xff) != 0);) {
+		ms(5);
+	}
+	printf("pcie: MHI reset before the card's reset: control %#x, status %#x after %llu ms\n", rd(bar + 0x38),
+	    rd(bar + 0x48), uptime_ms() - start);
 }
