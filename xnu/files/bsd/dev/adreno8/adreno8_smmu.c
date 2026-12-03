@@ -277,6 +277,30 @@ adreno8_space_table(struct adreno8_gpu_space *space, unsigned level, uint32_t in
 	return NULL;
 }
 
+/*
+ * Full leaves. The searches below read every entry of the runs in use they pass, and after the
+ * BO cursor wraps (adreno8_bo.c) that is every page of the live set below the next hole: on the
+ * K100 adreno8_space_find_range under AnnibaleGPUUserClient::newBuffer was the largest kernel
+ * cost of backboardd's while apps opened (263 of its 1593 kernel samples), on the render thread,
+ * under the GPU lock. A 2 MB leaf a walk read from its first entry to its last without a free one
+ * is marked, and later walks step over it at once; adreno8_space_leaves_freed clears the mark of
+ * each leaf an entry is freed in. A mark that outlives a free only hides that room from the
+ * search: a search that finds nothing clears every mark and looks again before it refuses.
+ */
+static bool
+adreno8_space_leaf_full(const struct adreno8_gpu_space *space, uint32_t leaf)
+{
+	return leaf < 2048 && (space->leaf_full[leaf / 64] >> (leaf % 64) & 1);
+}
+
+void
+adreno8_space_leaves_freed(struct adreno8_gpu_space *space, uint64_t address, uint64_t size)
+{
+	for (uint64_t leaf = address >> 21; size != 0 && leaf <= (address + size - 1) >> 21 && leaf < 2048; leaf++) {
+		space->leaf_full[leaf / 64] &= ~(1ULL << (leaf % 64));
+	}
+}
+
 static vm_offset_t
 adreno8_space_add_table(struct adreno8_gpu_space *space, unsigned level, uint32_t index)
 {
@@ -434,30 +458,6 @@ adreno8_space_publish_range(struct adreno8_gpu_space *space, uint64_t address, u
 	adreno8_quiet = quiet;
 	publish_note(size / SMMU_GRANULE * sizeof(uint64_t), began, cleaned, mach_absolute_time());
 	return synced;
-}
-
-/*
- * Full leaves. The searches below read every entry of the runs in use they pass, and after the
- * BO cursor wraps (adreno8_bo.c) that is every page of the live set below the next hole: on the
- * K100 adreno8_space_find_range under AnnibaleGPUUserClient::newBuffer was the largest kernel
- * cost of backboardd's while apps opened (263 of its 1593 kernel samples), on the render thread,
- * under the GPU lock. A 2 MB leaf a walk read from its first entry to its last without a free one
- * is marked, and later walks step over it at once; adreno8_space_leaves_freed clears the mark of
- * each leaf an entry is freed in. A mark that outlives a free only hides that room from the
- * search: a search that finds nothing clears every mark and looks again before it refuses.
- */
-static bool
-adreno8_space_leaf_full(const struct adreno8_gpu_space *space, uint32_t leaf)
-{
-	return leaf < 2048 && (space->leaf_full[leaf / 64] >> (leaf % 64) & 1);
-}
-
-void
-adreno8_space_leaves_freed(struct adreno8_gpu_space *space, uint64_t address, uint64_t size)
-{
-	for (uint64_t leaf = address >> 21; size != 0 && leaf <= (address + size - 1) >> 21 && leaf < 2048; leaf++) {
-		space->leaf_full[leaf / 64] &= ~(1ULL << (leaf % 64));
-	}
 }
 
 /*
