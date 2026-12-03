@@ -14,10 +14,11 @@ K90 移植 fork 自 OOSEX GANG 的 [hackios-xnu-kernel](https://github.com/oosex
 | `5b13f2b`、`6fb19ef`、`3b9f0a6`、`10e7893` | GitHub Actions 构建内核并运行帧缓冲宿主测试 |
 | `3716dc9` | Wi-Fi 国家码设为 CN，不做 11d 扫描。原来每次扫描前固件先跑约 5.6 秒的 11d 扫描，wifid 的每次扫描约 7 秒，且只扫 2.4 GHz；改后 0.5–1.6 秒，wifid 开始扫 5 GHz。6 GHz 信道不再报给 iOS（原来被当成编号 191 以上的 5 GHz 信道）。`wifi_11d=1` 恢复原行为 |
 | `b150959` | 国家码为 CN 时把 5 GHz 补回交给固件的信道表。ath12k 对 5+6 GHz 的射频按国家的 6 GHz 规则定范围，CN 没有 6 GHz，信道表只剩 2.4 GHz，5 GHz 扫描全部启动失败 |
+| `0687ebf` | 启动参数 `pcie_pins=154h`：Wi-Fi 上电前把 TLMM 154 设为输出高电平。Android 一直把这个脚拉高，Android 设备树里没有节点用到它；iOS 启动后它停在复位状态（输入、下拉），5 GHz 的 36–64 信道（5150–5350 MHz）就完全收不到，看起来是 5 GHz 射频通路上的开关。设好后各信道信号与 Android 相差 2 dB 以内，36 信道能加入并上网 |
 
 排查卡顿时用的诊断代码不进 `k100`，保留在 `k100-diag` 分支：`fb_prof`（每帧分段计时）、`fb_memtest`（内存读写测速）和 `fb_ddr_mbps`（显示 DDR 带宽投票）。
 
-5 GHz 的 36–64 信道（5150–5350 MHz）在 iOS 下仍收不到信号，149–165 正常。冷启动射频校准（`wifi_cbc=1`，Android 的 cnss2 每次开机都做）与校准后的芯片重启在 `k100-wifi5g` 分支：校准能完成，芯片第二次启动卡在 BHIe 下载镜像。
+5 GHz 的 36–64 信道原来在 iOS 下收不到信号，原因是 TLMM 154，见上表 `0687ebf`；K100 的启动参数要带 `pcie_pins=154h`。排查时试过的冷启动射频校准（`wifi_cbc=1`）与校准后的芯片重启留在 `k100-wifi5g` 分支，与这个问题无关；找到这个脚时用的引脚读取（`pin_dump`）和不联网的基带启动（`modem_offline`、`fw_slot`）留在 `k100-modem5g` 分支。
 
 ## 2. 构建
 
