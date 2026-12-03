@@ -518,6 +518,7 @@ stage_image(uint64_t *seg_pa, uint32_t *size, uint32_t *segments)
 
 	static uint64_t staged_pa[MAX_SEGMENTS];
 	static uint32_t staged_size, staged_segments;
+	static const uint8_t *staged_image;            /* the file in the RAM disk, which stays where it is */
 
 	if (!dma_open()) {
 		return false;
@@ -525,10 +526,22 @@ stage_image(uint64_t *seg_pa, uint32_t *size, uint32_t *segments)
 	if (staged_segments != 0) {
 		/* a second boot (mhi_pcie_radio_reboot()): the same image, where the first one put it. The loader's memory
 		 * past what the first boot used is not all memory the processor can reach (a synchronous external abort) */
+		unsigned changed = 0;
+
 		memcpy(seg_pa, staged_pa, sizeof(staged_pa));
 		*size = staged_size;
 		*segments = staged_segments;
-		printf("pcie: step 7: the image staged before: %u bytes in %u segments from %#llx\n", *size, *segments, seg_pa[0]);
+		/* (copied in again: the first boot's firmware may have written into its image's segments) */
+		for (uint32_t i = 0; staged_image != NULL && i < *segments; i++) {
+			uint8_t *seg = (uint8_t *)(dma.va + (seg_pa[i] - dma.pa));
+			uint32_t n = MIN(SEGMENT, *size - i * SEGMENT);
+
+			changed += memcmp(seg, staged_image + i * SEGMENT, n) != 0;
+			memcpy(seg, staged_image + i * SEGMENT, n);
+		}
+		__builtin_arm_dsb(0xf);
+		printf("pcie: step 7: the image staged before: %u bytes in %u segments from %#llx; %u of them had changed, copied "
+		    "in again\n", *size, *segments, seg_pa[0], changed);
 		return true;
 	}
 	soc_version = card_rd(TCSR_SOC_HW_VERSION);
@@ -555,6 +568,7 @@ stage_image(uint64_t *seg_pa, uint32_t *size, uint32_t *segments)
 		memcpy(seg, image + i * SEGMENT, MIN(SEGMENT, *size - i * SEGMENT));
 	}
 	memcpy(staged_pa, seg_pa, sizeof(staged_pa));
+	staged_image = image;
 	staged_size = *size;
 	staged_segments = *segments;
 	return true;
