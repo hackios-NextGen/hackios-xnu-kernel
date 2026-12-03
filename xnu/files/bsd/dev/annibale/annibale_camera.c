@@ -358,7 +358,9 @@ cam_hardware_power_up(void)
 	if (tlmm_base != 0) {
 		tlmm_config_pin(GPIO_CCI0_M1_SDA, 1, 3, 2, false, false);
 		tlmm_config_pin(GPIO_CCI0_M1_SCL, 1, 3, 2, false, false);
-		tlmm_config_pin(GPIO_WIDE_VANA, 0, 0, 2, true, true);
+		if (!cam_k100) {
+			tlmm_config_pin(GPIO_WIDE_VANA, 0, 0, 2, true, true);
+		}
 		tlmm_config_pin(GPIO_WIDE_RESET, 0, 0, 2, true, false);
 		tlmm_config_pin(GPIO_FRONT_RESET, 0, 0, 2, true, false);
 		tlmm_config_pin(GPIO_WIDE_MCLK1, 1, 0, 2, false, false);
@@ -409,7 +411,9 @@ cam_hardware_power_down(void)
 	if (tlmm_base != 0) {
 		tlmm_set_out(GPIO_WIDE_RESET, false);
 		tlmm_set_out(GPIO_FRONT_RESET, false);
-		tlmm_set_out(GPIO_WIDE_VANA, false);
+		if (!cam_k100) {
+			tlmm_set_out(GPIO_WIDE_VANA, false);
+		}
 	}
 	if (mclkcc_base != 0 && gcc_base != 0 &&
 	    (reg_rd(gcc_base, GCC_CAM_BIST_MCLK_AHB_CBCR) & (1u << 31)) == 0) {
@@ -1015,7 +1019,9 @@ annibale_camera_return_quiesce(void)
 	if (tlmm_base != 0) {
 		tlmm_set_out(GPIO_WIDE_RESET, false);
 		tlmm_set_out(GPIO_FRONT_RESET, false);
-		tlmm_set_out(GPIO_WIDE_VANA, false);
+		if (!cam_k100) {
+			tlmm_set_out(GPIO_WIDE_VANA, false);
+		}
 	}
 	if (mclkcc_base != 0 && gcc_base != 0 &&
 	    (reg_rd(gcc_base, GCC_CAM_BIST_MCLK_AHB_CBCR) & (1u << 31)) == 0) {
@@ -1047,6 +1053,7 @@ annibale_camera_init(void)
 
 	int cam_arg = -1;
 	(void)PE_parse_boot_argn("cam_hw", &cam_hw_mmio, sizeof(cam_hw_mmio));
+	(void)PE_parse_boot_argn("cam_k100", &cam_k100, sizeof(cam_k100));
 	(void)PE_parse_boot_argn("cam_bcm", &boot_cam_bcm, sizeof(boot_cam_bcm));
 	(void)PE_parse_boot_argn("cam_rt_mhz", &boot_cam_rt_mhz, sizeof(boot_cam_rt_mhz));
 	(void)PE_parse_boot_argn("cam_probe", &boot_cam_probe, sizeof(boot_cam_probe));

@@ -229,6 +229,27 @@ static const struct cam_vrm_rail cam_vrm_rails[] = {
 	{ "ldob8",  3104u, ANNIBALE_RPMH_MODE_HPM,  true  }, /* pm_humu_l8: rear wide VCM AF (3.104 V, enabled only by back sensor sequence) */
 };
 
+/*
+ * Boot-arg cam_k100 (1, the default on this branch; 0 for annibale): the REDMI K100 (warsaw). Its
+ * front camera is annibale's in every respect; its back one is the same OVX8000 on the same CCI0
+ * master, reset, MCLK and CSIPHY, from O-Film instead of AAC, and its device tree differs in three
+ * places: AVDD is pm8010m_l6 (ldom6, 2.8 V) over RPMh, not an LDO switched by GPIO127 (a pin of
+ * i2s0 there, left alone); the lens supply is pm_humu_l9 (ldob9, 3.2 V) for ldob8; and there is no
+ * cam_bob2-supply. Its lens driver is a CHM9600 (AF and OIS), not a GT9764V, so the lens is not
+ * driven: the back camera is fixed focus until that chip's registers are known.
+ */
+static uint32_t cam_k100 = 1;
+
+static const struct cam_vrm_rail cam_vrm_rails_k100[] = {
+	{ "ldom1",  1200u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm8010m_l1: front OV20B DVDD */
+	{ "ldoi1",  1152u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_v8i_l1: rear wide OVX8000 DVDD */
+	{ "ldom5",  1800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l5: front OV20B DOVDD */
+	{ "ldob10", 1800u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_humu_l10: rear wide OVX8000 DOVDD */
+	{ "ldom3",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l3: front OV20B AVDD */
+	{ "ldom6",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l6: rear wide OVX8000 AVDD */
+	{ "ldob9",  3200u, ANNIBALE_RPMH_MODE_HPM,  true  }, /* pm_humu_l9: rear wide lens, by the back sensor sequence */
+};
+
 static inline uint32_t
 reg_rd(vm_offset_t base, uint32_t offset)
 {
@@ -370,20 +391,24 @@ cam_vote_rpmh_supplies(bool enable)
 			    sh0 ? 1u : 0u, mc0 ? 1u : 0u, acv ? 1u : 0u);
 		}
 	}
-	for (size_t i = 0; i < sizeof(cam_vrm_rails) / sizeof(cam_vrm_rails[0]); i++) {
-		size_t idx = enable ? i : (sizeof(cam_vrm_rails) / sizeof(cam_vrm_rails[0]) - 1u - i);
-		if (cam_vrm_rails[idx].on_demand) {
+	const struct cam_vrm_rail *rails = cam_k100 ? cam_vrm_rails_k100 : cam_vrm_rails;
+	size_t rail_count = cam_k100 ? sizeof(cam_vrm_rails_k100) / sizeof(cam_vrm_rails_k100[0]) :
+	    sizeof(cam_vrm_rails) / sizeof(cam_vrm_rails[0]);
+
+	for (size_t i = 0; i < rail_count; i++) {
+		size_t idx = enable ? i : (rail_count - 1u - i);
+		if (rails[idx].on_demand) {
 			if (enable || !cam_vaf_powered) {
 				continue;
 			}
 		}
-		bool regulator_ok = annibale_rpmh_regulator(cam_vrm_rails[idx].name,
-		    cam_vrm_rails[idx].mv, enable,
-		    enable ? cam_vrm_rails[idx].mode : ANNIBALE_RPMH_MODE_NONE);
-		if (cam_vrm_rails[idx].on_demand && !enable && regulator_ok) {
+		bool regulator_ok = annibale_rpmh_regulator(rails[idx].name,
+		    rails[idx].mv, enable,
+		    enable ? rails[idx].mode : ANNIBALE_RPMH_MODE_NONE);
+		if (rails[idx].on_demand && !enable && regulator_ok) {
 			cam_vaf_powered = false;
 		}
-		say("rpmh regulator=%s enable=%u returned=%u\n", cam_vrm_rails[idx].name,
+		say("rpmh regulator=%s enable=%u returned=%u\n", rails[idx].name,
 		    enable ? 1u : 0u, regulator_ok ? 1u : 0u);
 	}
 }

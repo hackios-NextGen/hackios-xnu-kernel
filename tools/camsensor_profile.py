@@ -12,6 +12,17 @@ from camsensor_v5 import Module, require
 
 FRONT_SOURCE_SHA256 = '378bc647dea4676437c0c72e631f42b357d96ca8cf351c2829c7e80eb2801c72'
 BACK_SOURCE_SHA256 = '68cd37a479ad2b8a681a1d965ca15005f5875c875b568664c9a9ec63e2033470'
+# REDMI K100 (warsaw): com.qti.sensormodule.warsaw_sunny_ov20b40_front_i.bin, the same OV20B40 module
+# as annibale's, and warsaw_ofilm_ovx8000_wide_i.bin, the same OVX8000 from another maker (O-Film for
+# AAC). Both pass every check below unchanged.
+FRONT_SOURCES = {FRONT_SOURCE_SHA256, '75768b2c42ce573d7a831f417ade8b43f0fa7767ce7ca0d7f7aac88ed349414c'}
+K100_BACK_SOURCE_SHA256 = '74ce5c6466a3edc439423996e49bd01719442e344db2d68f2907460a258d65c2'
+BACK_SOURCES = {BACK_SOURCE_SHA256, K100_BACK_SOURCE_SHA256}
+# The K100's back module has one register write more than annibale's, so its profile came to 16148
+# bytes, and the userland's camera service reads exactly ANNIBALE_CAMERA_BACK_PROFILE_BYTES (16136).
+# Its power-down sequence ends with BOB2 off (type 14), a supply the K100's back camera does not have
+# (no cam_bob2-supply in its device tree; the kernel skips type 14 there): that step is left out.
+K100_BACK_SKIPPED_DOWN = 14
 PROFILE_FIELDS = (
     'bytes', 'sensor', 'mode', 'width', 'height', 'stride', 'bayer',
     'lane_assign', 'lane_count', 'settle_count', 'virtual_channel', 'data_type',
@@ -42,9 +53,8 @@ def registers(settings):
 def export(data, mode_index):
     module = Module(data)
     report = module.inspect()
-    require(report['source_sha256'] in (FRONT_SOURCE_SHA256, BACK_SOURCE_SHA256),
-            'unverified annibale sensor module')
-    back = report['source_sha256'] == BACK_SOURCE_SHA256
+    require(report['source_sha256'] in FRONT_SOURCES | BACK_SOURCES, 'unverified sensor module')
+    back = report['source_sha256'] in BACK_SOURCES
     require(mode_index == (24 if back else 4), 'unverified native receive mode')
     require(len(report['resolutionInfo']) == 1 and len(report['initSettings']) == 1 and
             report['initSettings'][0]['sensorVersion'] == 0, 'unverified sensor version')
@@ -76,7 +86,12 @@ def export(data, mode_index):
 
     tables = (report['initSettings'][0]['initSetting'], mode['resSettings'],
               report['streamOnSettings'], report['streamOffSettings'])
-    powers = (report['powerUpSequence'], report['powerDownSequence'])
+    down = report['powerDownSequence']
+    if report['source_sha256'] == K100_BACK_SOURCE_SHA256:
+        require(sum(entry['configType'] == K100_BACK_SKIPPED_DOWN for entry in down) == 1,
+                'unverified K100 back power-down sequence')
+        down = [entry for entry in down if entry['configType'] != K100_BACK_SKIPPED_DOWN]
+    powers = (report['powerUpSequence'], down)
     payload = bytearray()
     for sequence in powers:
         for entry in sequence:

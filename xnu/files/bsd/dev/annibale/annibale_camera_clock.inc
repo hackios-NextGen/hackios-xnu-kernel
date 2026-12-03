@@ -344,7 +344,9 @@ cam_native_sensor_power(bool up)
 			break;
 		}
 		case 1:
-			if (back) {
+			if (back && cam_k100) {
+				ok = annibale_rpmh_regulator("ldom6", 2800u, power[i].value != 0, ANNIBALE_RPMH_MODE_NONE);
+			} else if (back) {
 				tlmm_config_pin(GPIO_WIDE_VANA, 0, 0, 2, true, power[i].value != 0);
 				ok = (reg_rd(tlmm_base, GPIO_WIDE_VANA * 0x1000u + 4u) & 2u) ==
 				    (power[i].value != 0 ? 2u : 0);
@@ -371,7 +373,8 @@ cam_native_sensor_power(bool up)
 				ok = true;
 				break;
 			}
-			ok = annibale_rpmh_regulator("ldob8", 3104u, power[i].value != 0,
+			ok = annibale_rpmh_regulator(cam_k100 ? "ldob9" : "ldob8", cam_k100 ? 3200u : 3104u,
+			    power[i].value != 0,
 			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
 			if (ok) {
 				cam_vaf_powered = power[i].value != 0;
@@ -379,8 +382,8 @@ cam_native_sensor_power(bool up)
 			break;
 		case 14:
 			ok = back && (power[i].value == 0 || power[i].value == 3296000u) &&
-			    annibale_rpmh_regulator("bobb2", 3296u, power[i].value != 0,
-			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_AUTO : ANNIBALE_RPMH_MODE_NONE);
+			    (cam_k100 || annibale_rpmh_regulator("bobb2", 3296u, power[i].value != 0,
+			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_AUTO : ANNIBALE_RPMH_MODE_NONE));
 			break;
 		case 8: {
 			uint32_t pin = back ? GPIO_WIDE_RESET : GPIO_FRONT_RESET;
@@ -573,7 +576,7 @@ cam_native_lens_up(void)
 {
 	static const uint8_t setup[][2] = { { 0x02u, 0x02u }, { 0x06u, 0x40u }, { 0x07u, 0x07u }, { 0x0bu, 0x03u } };
 
-	if (!cam_native_is_ovx8000_m24(cam_profile)) {
+	if (!cam_native_is_ovx8000_m24(cam_profile) || cam_k100) {
 		return;
 	}
 	uint32_t found_control = cam_native_lens_read(0x02u, 1u);
