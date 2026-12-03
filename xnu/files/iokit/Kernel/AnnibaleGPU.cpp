@@ -803,6 +803,17 @@ struct gpu_queue {
 #define GPU_KEPT                (GPU_KEPT_SMALL_TARGET + GPU_KEPT_MEDIUM_TARGET + GPU_KEPT_LARGE_TARGET + GPU_KEPT_HUGE_TARGET)
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
+/*
+ * Boot-arg gpu_other_depth=N (1 to the context's depth; 0, the default: off): how many submissions
+ * may be outstanding when a program other than backboardd submits. The core runs one queue in order
+ * and has no preemption here (adreno8_preempt=1 broke buffers), so a compositor frame waits behind
+ * every submission given before it; on the K100 backboardd waited for room in the queue 398 times in
+ * one round, up to 43 ms. With N below the depth an app finds the queue full sooner and waits outside
+ * the GPU lock, and backboardd's frame goes in behind at most N - 1 of other programs' work. backboardd
+ * keeps the whole depth (adreno8_inflight).
+ */
+static TUNABLE(uint32_t, gGPUOtherDepth, "gpu_other_depth", 0);
+
 class AnnibaleGPUUserClient : public IOUserClient
 {
 	OSDeclareDefaultStructors(AnnibaleGPUUserClient);
@@ -810,6 +821,7 @@ class AnnibaleGPUUserClient : public IOUserClient
 	task_t                  fTask;
 	uint32_t                fClientType;
 	pid_t                   fPid;
+	bool                    fCompositor;            /* backboardd's: the whole queue depth (gpu_other_depth) */
 	struct gpu_buffer *     fBuffers;               /* handle n is fBuffers[n - 1] */
 	uint32_t                fNextQueue;
 	struct gpu_queue        fQueues[GPU_CLIENT_QUEUES];
@@ -867,6 +879,12 @@ AnnibaleGPUUserClient::initWithTask(task_t owningTask, void * securityID, UInt32
 	fTask = owningTask;
 	fClientType = type & 0xffffu;
 	fPid = proc_selfpid();
+	{
+		char name[32] = "";
+
+		proc_selfname(name, sizeof(name));
+		fCompositor = strcmp(name, "backboardd") == 0;
+	}
 	return true;
 }
 

@@ -173,6 +173,9 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 	{ /* (a scope of its own: the early exits above jump to the end of the function) */
 		uint32_t depth = a830 ? adreno8_context_depth() : 0, target = 0;
 
+		if (depth != 0 && !fCompositor && gGPUOtherDepth != 0 && gGPUOtherDepth < depth) {
+			depth = gGPUOtherDepth;
+		}
 		if (depth != 0 && !gGPUReported && annibale_gpu_context_healthy(slot)) {
 			target = annibale_gpu_depth_target(slot, depth);
 		}
