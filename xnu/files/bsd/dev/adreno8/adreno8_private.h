@@ -87,6 +87,7 @@ struct adreno8_gpu_space {
 	struct adreno8_space_table tables[2064];
 	unsigned table_count;
 	uint16_t leaf_slot[2048];                 /* each 2 MB's level-2 table, as its index in tables[] + 1; 0: not looked up yet */
+	uint64_t leaf_full[2048 / 64];            /* a 2 MB a search found no free entry in, until one of its entries is freed */
 	unsigned secure_tables;           /* pages already assigned to {HLOS read/write, CP_PIXEL read} */
 	bool is_on;
 };

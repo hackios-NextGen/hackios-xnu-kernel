@@ -703,6 +703,7 @@ adreno8_bo_release(uint64_t address, uint64_t size)
 	*guard = 0;
 	for (uint64_t at = 0; at < size; at += SMMU_GRANULE)
 		*adreno8_space_entry(&adreno8_gpu_space, (uint32_t)(address + at)) = 0;
+	adreno8_space_leaves_freed(&adreno8_gpu_space, address, size + SMMU_GRANULE);
 	bo_note_release(address, size);
 	bo_held_bytes -= size + SMMU_GRANULE;
 	bo_held_count--;

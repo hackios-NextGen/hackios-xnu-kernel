@@ -255,9 +255,26 @@ adreno8_set(struct adreno8_block *b, const char *name, uint32_t offset, uint32_t
 
 /* Look at a register that has been read before until the masked bits have the value, for so many milliseconds. */
 
+/*
+ * The first 30 us are spun: the TLB syncs of every buffer mapped and unmapped (adreno8_smmu.c) come
+ * here under AnnibaleGPU's lock and are done within microseconds, and the first 100 us sleep cost
+ * each of them a timer wakeup -- more with a background caller's timer leeway -- while every other
+ * submission waited for the lock, most of all while an app opens and maps its buffers.
+ */
+#define WAIT_FOR_SPIN_NS        30000u
+
 bool
 adreno8_wait_for(struct adreno8_block *b, uint32_t offset, uint32_t mask, uint32_t value, uint32_t ms)
 {
+	uint64_t spin_until;
+
+	nanoseconds_to_absolutetime(WAIT_FOR_SPIN_NS, &spin_until);
+	spin_until += mach_absolute_time();
+	do {
+		if ((adreno8_rd(b->base + offset) & mask) == value) {
+			return true;
+		}
+	} while (mach_absolute_time() < spin_until);
 	for (uint32_t i = 0; i < ms * 10; i++) {
 		if ((adreno8_rd(b->base + offset) & mask) == value) {
 			return true;

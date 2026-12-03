@@ -27,6 +27,8 @@ struct adreno8_memory {
 extern struct adreno8_gpu_space adreno8_gpu_space;
 bool adreno8_space_find_range(struct adreno8_gpu_space *, uint32_t start, uint32_t end,
     uint32_t size, uint32_t alignment, uint32_t *address);
+/* Entries in [address, address + size) were set to 0: the searches look in their leaves again. */
+void adreno8_space_leaves_freed(struct adreno8_gpu_space *, uint64_t address, uint64_t size);
 bool adreno8_space_map_region(struct adreno8_gpu_space *, uint32_t address,
     vm_offset_t memory, uint32_t size, uint32_t prot);
 /* Check an active non-secure space without changing registers or issuing ATOS. */

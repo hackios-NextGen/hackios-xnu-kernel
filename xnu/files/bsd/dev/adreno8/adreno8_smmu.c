@@ -437,6 +437,30 @@ adreno8_space_publish_range(struct adreno8_gpu_space *space, uint64_t address, u
 }
 
 /*
+ * Full leaves. The searches below read every entry of the runs in use they pass, and after the
+ * BO cursor wraps (adreno8_bo.c) that is every page of the live set below the next hole: on the
+ * K100 adreno8_space_find_range under AnnibaleGPUUserClient::newBuffer was the largest kernel
+ * cost of backboardd's while apps opened (263 of its 1593 kernel samples), on the render thread,
+ * under the GPU lock. A 2 MB leaf a walk read from its first entry to its last without a free one
+ * is marked, and later walks step over it at once; adreno8_space_leaves_freed clears the mark of
+ * each leaf an entry is freed in. A mark that outlives a free only hides that room from the
+ * search: a search that finds nothing clears every mark and looks again before it refuses.
+ */
+static bool
+adreno8_space_leaf_full(const struct adreno8_gpu_space *space, uint32_t leaf)
+{
+	return leaf < 2048 && (space->leaf_full[leaf / 64] >> (leaf % 64) & 1);
+}
+
+void
+adreno8_space_leaves_freed(struct adreno8_gpu_space *space, uint64_t address, uint64_t size)
+{
+	for (uint64_t leaf = address >> 21; size != 0 && leaf <= (address + size - 1) >> 21 && leaf < 2048; leaf++) {
+		space->leaf_full[leaf / 64] &= ~(1ULL << (leaf % 64));
+	}
+}
+
+/*
  * The first empty entry at or after `va` and below `end`, or `end`: a run of entries in use is
  * passed in one walk of its leaves, where restarting the search at each page of the run would
  * look the leaf up again for every page.
@@ -446,8 +470,15 @@ adreno8_space_next_free(struct adreno8_gpu_space *space, uint64_t va, uint64_t e
 {
 	while (va < end) {
 		uint64_t leaf_end = (va | ((1ULL << 21) - 1)) + 1;
-		struct adreno8_space_table *leaf = adreno8_space_table(space, 2, (uint32_t)(va >> 21));
+		uint32_t index = (uint32_t)(va >> 21);
+		bool whole = (va & ((1ULL << 21) - 1)) == 0 && leaf_end <= end;
+		struct adreno8_space_table *leaf;
 
+		if (adreno8_space_leaf_full(space, index)) {
+			va = leaf_end;
+			continue;
+		}
+		leaf = adreno8_space_table(space, 2, index);
 		if (leaf == NULL) {
 			return va;
 		}
@@ -456,20 +487,19 @@ adreno8_space_next_free(struct adreno8_gpu_space *space, uint64_t va, uint64_t e
 				return va;
 			}
 		}
+		if (whole && index < 2048) {
+			space->leaf_full[index / 64] |= 1ULL << (index % 64);
+		}
 	}
 	return end;
 }
 
-bool
-adreno8_space_find_range(struct adreno8_gpu_space *space, uint32_t start, uint32_t end,
+static bool
+adreno8_space_find_range_once(struct adreno8_gpu_space *space, uint32_t start, uint32_t end,
     uint32_t size, uint32_t alignment, uint32_t *address)
 {
 	uint64_t candidate;
 
-	if (address == NULL || size == 0 || (size & SMMU_GRANULE_MASK) ||
-	    alignment < SMMU_GRANULE || (alignment & (alignment - 1)) || start >= end) {
-		return false;
-	}
 	candidate = ((uint64_t)start + alignment - 1) & ~(uint64_t)(alignment - 1);
 	while (candidate + size <= end) {
 		uint32_t at = 0;
@@ -478,7 +508,12 @@ adreno8_space_find_range(struct adreno8_gpu_space *space, uint32_t start, uint32
 			uint64_t leaf_end = (va | ((1ULL << 21) - 1)) + 1;
 			uint32_t step = (uint32_t)((leaf_end - va < (uint64_t)(size - at)) ?
 			    (leaf_end - va) : (uint64_t)(size - at));
-			struct adreno8_space_table *leaf = adreno8_space_table(space, 2, (uint32_t)(va >> 21));
+			struct adreno8_space_table *leaf;
+
+			if (adreno8_space_leaf_full(space, (uint32_t)(va >> 21))) {
+				break;          /* the entry at va is in use */
+			}
+			leaf = adreno8_space_table(space, 2, (uint32_t)(va >> 21));
 			if (leaf == NULL) {
 				at += step;
 				continue;
@@ -503,6 +538,26 @@ adreno8_space_find_range(struct adreno8_gpu_space *space, uint32_t start, uint32
 		    ~(uint64_t)(alignment - 1);
 	}
 	return false;
+}
+
+bool
+adreno8_space_find_range(struct adreno8_gpu_space *space, uint32_t start, uint32_t end,
+    uint32_t size, uint32_t alignment, uint32_t *address)
+{
+	bool marked = false;
+
+	if (address == NULL || size == 0 || (size & SMMU_GRANULE_MASK) ||
+	    alignment < SMMU_GRANULE || (alignment & (alignment - 1)) || start >= end) {
+		return false;
+	}
+	if (adreno8_space_find_range_once(space, start, end, size, alignment, address)) {
+		return true;
+	}
+	for (unsigned i = 0; i < sizeof(space->leaf_full) / sizeof(space->leaf_full[0]); i++) {
+		marked |= space->leaf_full[i] != 0;
+		space->leaf_full[i] = 0;
+	}
+	return marked && adreno8_space_find_range_once(space, start, end, size, alignment, address);
 }
 
 bool

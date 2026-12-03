@@ -117,6 +117,9 @@ adreno8_hfi_failed(void)
 	return false;
 }
 
+static uint32_t hfi_irqs;                 /* (atomic) */
+static bool hfi_irq_on;
+
 static bool
 adreno8_hfi_health(void)
 {
@@ -124,6 +127,13 @@ adreno8_hfi_health(void)
 	uint32_t init = adreno8_rd(adreno8_gmu.base + GMU_FW_INIT_RESULT);
 
 	adreno8_wr(adreno8_gmu.base + GMU_GMU2HOST_CLR, irq & 5u);
+	/* Clearing the message bit here can take the level interrupt away before it reached a
+	 * processor; the waiters in adreno8_hfi_irq_pause then slept out their whole timeout. The
+	 * interrupt's count and wakeup are given for it instead (a spare one only makes a waiter look). */
+	if ((irq & 1u) && hfi_irq_on) {
+		__atomic_fetch_add(&hfi_irqs, 1, __ATOMIC_RELAXED);
+		thread_wakeup((event_t)&hfi_irqs);
+	}
 	if ((irq & (1u << 15)) || (init & GMU_FW_FAILED)) {
 		printf("adreno8: %u: GMU fault during HFI: interrupt %#x init %#x\n", adreno8_step, irq, init);
 		return false;
@@ -221,8 +231,6 @@ adreno8_hfi_worked(uint64_t *microseconds, uint32_t *count, uint32_t by[7])
 #define HFI_IRQ_FLOOD           20000
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 extern void gic_v3_spi_mask(uint32_t intid);
-static uint32_t hfi_irqs;                 /* (atomic) */
-static bool hfi_irq_on;
 static uint64_t hfi_irq_window;
 static uint32_t hfi_irq_in_window;
 
@@ -715,6 +723,12 @@ adreno8_step_gx_power(void)
  *    (default 300) of a touch (annibale_cpufreq.c's boost), at once on the touch from any slower speed;
  *  - back to the floor, adreno8_floor (default 1, 160 MHz), once it would have stayed below 10% at
  *    speed 1 for 500 ms, or down to speed 3 after 500 ms when a higher speed is no longer needed;
+ *  - never down on the first tick after 200 ms with no tick (no submission for 100 ms or more),
+ *    and up to SPEED_WAKE_HZ at least there, as KGSL wakes the GPU at its default level: the gap
+ *    is no measure of the work that ends it. Without this the light time ran on through the gap,
+ *    and the first frame of each animation that followed one paid for it: on the K100 every app
+ *    opening's cross-fade, after the 0.3-0.8 s the screen waits for the app, began with a vote
+ *    from 1100 MHz down to 160 and a 16 ms frame;
  *  - a thermal limit moved a step at a time, as annibale_cpufreq.c does for the processors: one
  *    speed down each tick that a GPU sensor reads 70 C or more, one up every 2 ticks while all read
  *    under 60 C; at 75 C, or without a reading, speed 1 at once. The limit goes under the floor.
@@ -743,6 +757,8 @@ adreno8_step_gx_power(void)
 #define SPEED_DRAIN_US          40000
 #define SPEED_PATIENCE_NS       8000000ull
 #define SPEED_RETRY_NS          100000000ull
+#define SPEED_IDLE_NS           200000000ull
+#define SPEED_WAKE_HZ           600000000u
 
 uint32_t adreno8_speed_floor = 1, adreno8_touch_ms = 300;
 static uint32_t adreno8_speed_now = 1, adreno8_speed_changes, adreno8_speed_limit, adreno8_speed_cool_ticks;
@@ -808,9 +824,9 @@ adreno8_speed_tick(void)
 	extern bool annibale_perfctl_gpu_interactive_active(uint64_t now);
 	extern bool annibale_gpu_focal_active(uint64_t now);
 	uint64_t now = mach_absolute_time(), since, light, touched, touch_age, permille, busy_ns;
-	uint32_t want = adreno8_speed_now, floor, step_floor, load_want;
+	uint32_t want = adreno8_speed_now, floor, step_floor, load_want, wake;
 	int32_t tenths = 0;
-	bool touch_boost, interactive_boost, ticking;
+	bool touch_boost, interactive_boost, ticking, resumed = false;
 
 	if (adreno8_speed_asked <= 1 || adreno8_speed_asked >= adreno8_gx_count || !adreno8_hfi_tables_sent) {
 		return;
@@ -833,6 +849,7 @@ adreno8_speed_tick(void)
 		}
 		permille = 0;
 	} else {
+		resumed = adreno8_speed_ticked != 0 && since >= SPEED_IDLE_NS;
 		busy_ns = (adreno8_retired_total - adreno8_speed_busy_seen) * 10000 / 192;
 		permille = adreno8_speed_ticked != 0 && since != 0 ?
 		    busy_ns * 1000 / since * adreno8_gx_hz[adreno8_speed_now] / adreno8_gx_hz[1] : 0;
@@ -866,6 +883,11 @@ adreno8_speed_tick(void)
 		load_want = floor;
 	} else {
 		load_want = MIN(adreno8_speed_now, step_floor);
+	}
+	if (resumed) {
+		for (wake = step_floor; wake < adreno8_speed_asked && adreno8_gx_hz[wake] < SPEED_WAKE_HZ; wake++) {
+		}
+		load_want = MAX(load_want, MAX(adreno8_speed_now, wake));
 	}
 	if (load_want > adreno8_speed_now) {
 		want = load_want;
