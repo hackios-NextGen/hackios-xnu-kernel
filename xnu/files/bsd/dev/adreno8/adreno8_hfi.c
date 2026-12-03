@@ -712,13 +712,24 @@ adreno8_step_gx_power(void)
  * acting at most every 100 ms, on the GPU time of the submissions retired since (TS_RETIRE):
  *  - up to the lowest speed from speed 3 up to N that keeps the load under 35% of that speed when
  *    that time, scaled to speed 1, is 20% of the interval or more, or up to N within adreno8_touch_ms
- *    (default 300) of a touch (annibale_cpufreq.c's boost), waking from speed 1 immediately on touch;
+ *    (default 300) of a touch (annibale_cpufreq.c's boost), at once on the touch from any slower speed;
  *  - back to the floor, adreno8_floor (default 1, 160 MHz), once it would have stayed below 10% at
  *    speed 1 for 500 ms, or down to speed 3 after 500 ms when a higher speed is no longer needed;
  *  - a thermal limit moved a step at a time, as annibale_cpufreq.c does for the processors: one
  *    speed down each tick that a GPU sensor reads 70 C or more, one up every 2 ticks while all read
  *    under 60 C; at 75 C, or without a reading, speed 1 at once. The limit goes under the floor.
  * A vote the GMU does not acknowledge ends the changes for the run.
+ *
+ * A vote needs the GPU drained (adreno8_speed_vote), and this runs under AnnibaleGPU's lock on
+ * the submission path. It used to wait up to 20 ms for the drain at most once a tick and give
+ * up: on the K100 a busy GPU then stayed at its low speed through whole gestures (page flicks
+ * at 3.3 ms a submission instead of 0.9, two speed changes in six seconds), and every wait held
+ * all other submissions behind the lock (backboardd queued 7.7-8.3 ms for it). Now a wanted
+ * speed is voted by the first submission that finds the GPU idle, which at 120 Hz comes between
+ * two frames. Only a faster speed, or a slower one the thermal limit asks for, drains the GPU
+ * once it has found no idle moment for SPEED_PATIENCE_NS: then nothing new goes in, and the
+ * queue empties within SPEED_DRAIN_US; one that does not waits SPEED_RETRY_NS for the next try.
+ * A slower speed for less load never waits.
  */
 #define SPEED_TICK_NS           100000000ull
 #define SPEED_UP_PERMILLE       200
@@ -729,11 +740,15 @@ adreno8_step_gx_power(void)
 #define SPEED_COOL_TENTHS       600
 #define SPEED_CUT_TENTHS        750
 #define SPEED_RISE_TICKS        2
-#define SPEED_DRAIN_US          20000
+#define SPEED_DRAIN_US          40000
+#define SPEED_PATIENCE_NS       8000000ull
+#define SPEED_RETRY_NS          100000000ull
 
 uint32_t adreno8_speed_floor = 1, adreno8_touch_ms = 300;
 static uint32_t adreno8_speed_now = 1, adreno8_speed_changes, adreno8_speed_limit, adreno8_speed_cool_ticks;
+static uint32_t adreno8_speed_pending;          /* a speed wanted and not voted yet; 0: none */
 static uint64_t adreno8_speed_ticked, adreno8_speed_busy_seen, adreno8_speed_light_since;
+static uint64_t adreno8_speed_pending_since, adreno8_speed_drain_after;
 
 /* For AnnibaleGPU's statistics: the speed voted last (the step 15 vote until a change) and the changes since. */
 void
@@ -743,15 +758,59 @@ adreno8_speed_state(uint32_t *mhz, uint32_t *changes)
 	*changes = adreno8_speed_changes;
 }
 
+/* Vote speed `want` if the GPU is idle now; an urgent one drains it after SPEED_PATIENCE_NS of finding it busy. */
+static void
+adreno8_speed_vote(uint32_t want, uint64_t now)
+{
+	uint64_t pending_ns, began, ns, at, wait_abs;
+	uint32_t msg[3], drain_us;
+	bool urgent = want > adreno8_speed_now || adreno8_speed_limit < adreno8_speed_now;
+
+	if (adreno8_speed_pending != want) {
+		adreno8_speed_pending = want;
+		adreno8_speed_pending_since = now;
+		nanoseconds_to_absolutetime(SPEED_PATIENCE_NS, &wait_abs);
+		adreno8_speed_drain_after = now + wait_abs;
+	}
+	absolutetime_to_nanoseconds(now - adreno8_speed_pending_since, &pending_ns);
+	drain_us = urgent && now >= adreno8_speed_drain_after ? SPEED_DRAIN_US : 0;
+	began = mach_absolute_time();
+	/* HFI changes the GX clock, voltage and DDR bandwidth with no batch in flight. */
+	if (!adreno8_context_drained("GPU speed", drain_us)) {
+		if (drain_us != 0) {
+			nanoseconds_to_absolutetime(SPEED_RETRY_NS, &wait_abs);
+			adreno8_speed_drain_after = now + wait_abs;
+		}
+		return;
+	}
+	msg[0] = 1;
+	msg[1] = want;
+	msg[2] = adreno8_speeds[want - 1].bus;
+	if (!adreno8_hfi_send(30, msg, 3, "GPU speed")) {
+		printf("adreno8: the GPU speed vote for %u MHz was not acknowledged; staying at %u MHz\n",
+		    adreno8_gx_hz[want] / 1000000, adreno8_gx_hz[adreno8_speed_now] / 1000000);
+		adreno8_speed_asked = 1;
+		adreno8_speed_pending = 0;
+		return;
+	}
+	absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+	absolutetime_to_nanoseconds(mach_absolute_time(), &at);
+	annibale_tl("tl: gs %u %u pending %llu vote %llu drain %u at %llu\n", adreno8_gx_hz[adreno8_speed_now] / 1000000,
+	    adreno8_gx_hz[want] / 1000000, pending_ns / 1000, ns / 1000, drain_us != 0, at / 1000);
+	adreno8_speed_now = want;
+	adreno8_speed_changes++;
+	adreno8_speed_pending = 0;
+}
+
 void
 adreno8_speed_tick(void)
 {
 	extern bool annibale_perfctl_gpu_interactive_active(uint64_t now);
 	extern bool annibale_gpu_focal_active(uint64_t now);
 	uint64_t now = mach_absolute_time(), since, light, touched, touch_age, permille, busy_ns;
-	uint32_t want = adreno8_speed_now, msg[3], floor, step_floor, load_want;
+	uint32_t want = adreno8_speed_now, floor, step_floor, load_want;
 	int32_t tenths = 0;
-	bool touch_boost, interactive_boost;
+	bool touch_boost, interactive_boost, ticking;
 
 	if (adreno8_speed_asked <= 1 || adreno8_speed_asked >= adreno8_gx_count || !adreno8_hfi_tables_sent) {
 		return;
@@ -761,8 +820,15 @@ adreno8_speed_tick(void)
 	touch_boost = touched != 0 && touched <= now && touch_age < (uint64_t)adreno8_touch_ms * 1000000;
 	interactive_boost = touch_boost || annibale_perfctl_gpu_interactive_active(now) || annibale_gpu_focal_active(now);
 	absolutetime_to_nanoseconds(now - adreno8_speed_ticked, &since);
-	if (adreno8_speed_ticked != 0 && since < SPEED_TICK_NS) {
-		if (!interactive_boost || adreno8_speed_now > 1 || adreno8_speed_limit == 1) {
+	ticking = adreno8_speed_ticked == 0 || since >= SPEED_TICK_NS;
+	if (!ticking) {
+		/* Between ticks only a touch wakes the speed, from wherever it is under the limit, and an
+		 * interactive frame from speed 1; otherwise a vote still pending gets another try. */
+		if (!(interactive_boost && adreno8_speed_limit > adreno8_speed_now &&
+		    (adreno8_speed_now == 1 || (touch_boost && adreno8_speed_now < adreno8_speed_asked)))) {
+			if (adreno8_speed_pending != 0) {
+				adreno8_speed_vote(adreno8_speed_pending, now);
+			}
 			return;
 		}
 		permille = 0;
@@ -776,13 +842,14 @@ adreno8_speed_tick(void)
 	if (adreno8_speed_limit == 0) {
 		adreno8_speed_limit = adreno8_speed_asked;
 	}
-	if (!annibale_gpu_temperature(&tenths) || tenths >= SPEED_CUT_TENTHS) {
+	/* The thermal limit moves on ticks only: a wake can run on several submissions in a row. */
+	if (ticking && (!annibale_gpu_temperature(&tenths) || tenths >= SPEED_CUT_TENTHS)) {
 		adreno8_speed_limit = 1;
 		adreno8_speed_cool_ticks = 0;
-	} else if (tenths >= SPEED_HOT_TENTHS) {
+	} else if (ticking && tenths >= SPEED_HOT_TENTHS) {
 		adreno8_speed_limit -= adreno8_speed_limit > 1;
 		adreno8_speed_cool_ticks = 0;
-	} else if (tenths < SPEED_COOL_TENTHS && adreno8_speed_limit < adreno8_speed_asked &&
+	} else if (ticking && tenths < SPEED_COOL_TENTHS && adreno8_speed_limit < adreno8_speed_asked &&
 	    ++adreno8_speed_cool_ticks >= SPEED_RISE_TICKS) {
 		adreno8_speed_limit++;
 		adreno8_speed_cool_ticks = 0;
@@ -817,24 +884,10 @@ adreno8_speed_tick(void)
 	}
 	want = MIN(MAX(want, floor), adreno8_speed_limit);
 	if (want == adreno8_speed_now) {
+		adreno8_speed_pending = 0;
 		return;
 	}
-	/* HFI changes the GX clock, voltage and DDR bandwidth with no batch in flight. A batch that
-	 * runs longer than the limit keeps the speed as it is; the next tick asks again. */
-	if (!adreno8_context_drained("GPU speed", SPEED_DRAIN_US)) {
-		return;
-	}
-	msg[0] = 1;
-	msg[1] = want;
-	msg[2] = adreno8_speeds[want - 1].bus;
-	if (!adreno8_hfi_send(30, msg, 3, "GPU speed")) {
-		printf("adreno8: the GPU speed vote for %u MHz was not acknowledged; staying at %u MHz\n",
-		    adreno8_gx_hz[want] / 1000000, adreno8_gx_hz[adreno8_speed_now] / 1000000);
-		adreno8_speed_asked = 1;
-		return;
-	}
-	adreno8_speed_now = want;
-	adreno8_speed_changes++;
+	adreno8_speed_vote(want, now);
 }
 
 /* ---- step 16: the last look ------------------------------------------------------------------------------------ */
