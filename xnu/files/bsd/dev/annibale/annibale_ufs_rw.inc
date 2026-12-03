@@ -632,13 +632,28 @@ ufs_fat16_lookup(const char *part, uint32_t fat_off, uint32_t root_off, uint32_t
 /*
  * A file of the modem firmware volume by its path from the volume's root, components separated by
  * '/': its size, and its bytes when dst_buf is given. The first of the four partitions that has it.
+ * Boot-arg fw_slot=b looks in slot b's first: the slot Android runs from when the loader is on boot_a, so the
+ * images are the very ones Android boots (nothing is written to either slot).
  */
 bool
 annibale_ufs_fat16_path_read(const char *path, uint64_t *size_out, volatile void *dst_buf, uint64_t dst_cap)
 {
-	static const char *const parts[4] = {
+	static const char *const slot_a_first[4] = {
 		"modem_a", "modemfirmware_a", "modem_b", "modemfirmware_b"
 	};
+	static const char *const slot_b_first[4] = {
+		"modem_b", "modemfirmware_b", "modem_a", "modemfirmware_a"
+	};
+	static int slot_b = -1;
+	const char *const *parts;
+
+	if (slot_b < 0) {
+		char slot[4] = "";
+
+		slot_b = PE_parse_boot_argn("fw_slot", slot, sizeof(slot)) && slot[0] == 'b';
+		printf("ufs: firmware files from slot %s's modem partitions first\n", slot_b ? "b" : "a");
+	}
+	parts = slot_b ? slot_b_first : slot_a_first;
 
 	uint8_t *sec = kalloc_data(8192, Z_WAITOK);
 	if (sec == NULL) return false;

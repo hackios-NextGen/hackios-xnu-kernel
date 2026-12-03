@@ -253,6 +253,8 @@ static uint32_t modem_boot_arg;
  * the kernel's own UIM, DMS, NAS, WDS and WMS clients then only look their servers up, and DMS only reads the
  * operating mode (annibale_modem_poll.inc). */
 static uint32_t modem_bb_arg;
+/* modem_offline=1: boot MPSS but keep it off the network: never asked online, asked for low power if it is. */
+static uint32_t modem_offline_arg;
 /* DSM 1 & 2 given to the MSA (once per boot, annibale_modem_boot.inc). */
 static bool mpss_dsm_assigned;
 static volatile uint32_t *smem_base;
@@ -725,7 +727,25 @@ modem_qmi_rx_cb(void *context, uint32_t from_node, uint32_t from_port, const voi
 			uim_requeried_online = true;
 			qmi_slots[SLOT_UIM].queried = false;
 		}
-		if (want_online && modem_bb_arg == 0 && dms_retry_count < 4u) {
+		if (msg_id == QMI_DMS_GET_OPERATING_MODE && modem_offline_arg != 0 && dms_retry_count < 4u) {
+			/*
+			 * modem_offline=1: the modem runs without the network, as in airplane mode, so nothing reaches it
+			 * that Android would then miss (a text it acknowledged, say). Online by itself (0): asked for low
+			 * power (1); otherwise left as it is.
+			 */
+			if (mode == 0u) {
+				static const uint8_t low_power_tlv[] = { 0x01, 0x01, 0x00, 0x01 };
+
+				if (modem_qmi_send(SLOT_DMS, QMI_DMS_SET_OPERATING_MODE, low_power_tlv, sizeof(low_power_tlv)) == 0) {
+					dms_retry_count++;
+				}
+				printf("annibale-modem: modem_offline=1: the modem is online by itself; asked for low-power mode\n");
+			} else {
+				printf("annibale-modem: modem_offline=1: left in operating mode %u, not asked to go online\n", mode);
+				dms_retry_count = 4u;
+			}
+		}
+		if (want_online && modem_bb_arg == 0 && modem_offline_arg == 0 && dms_retry_count < 4u) {
 			static const uint8_t online_tlv[] = { 0x01, 0x01, 0x00, 0x00 };
 			if (modem_qmi_send(SLOT_DMS, QMI_DMS_SET_OPERATING_MODE, online_tlv, sizeof(online_tlv)) == 0) {
 				dms_retry_count++;
@@ -1143,6 +1163,7 @@ annibale_modem_init(void)
 	modem_inited = true;
 	PE_parse_boot_argn("modem", &modem_boot_arg, sizeof(modem_boot_arg));
 	PE_parse_boot_argn("bb", &modem_bb_arg, sizeof(modem_bb_arg));
+	PE_parse_boot_argn("modem_offline", &modem_offline_arg, sizeof(modem_offline_arg));
 
 	major = cdevsw_add(-1, &modem_cdevsw);
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "annibale-modem") == NULL) {
