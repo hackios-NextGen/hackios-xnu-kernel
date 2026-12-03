@@ -712,6 +712,23 @@ root_port_setup(void)
 #define DBI_LINKCTRLSTATUS      0x80
 #define LINK_ACTIVE             (1u << 29)
 
+/*
+ * The card off: PERST and its enable low, and time for its power to go (cnss2 powers the chip down between the
+ * cold-boot calibration and the mission; mhi_pcie_radio_reboot()). mhi_pcie_power_up() then brings it and the
+ * controller up again from the start.
+ */
+void
+mhi_pcie_card_off(const struct mhi_pcie_windows *windows)
+{
+	w = windows;
+	wr(PIN_IO(PIN_PERST), 0);
+	wr(PIN_CTL(PIN_PERST), CTL_OUT_LOW_2MA);
+	wr(PIN_IO(PIN_WLAN_EN), 0);
+	wr(PIN_CTL(PIN_WLAN_EN), CTL_OUT_LOW_8MA);
+	delay_for_interval(200, NSEC_PER_MSEC);
+	printf("pcie: power: the card is off (PERST and its enable low for 200 ms)\n");
+}
+
 bool
 mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 {

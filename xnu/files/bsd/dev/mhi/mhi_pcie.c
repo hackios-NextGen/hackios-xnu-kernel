@@ -986,10 +986,37 @@ mhi_pcie_radio_boot(void)
 int
 mhi_pcie_radio_reboot(void)
 {
+	uint32_t warm = 0;
+
 	if (!mhi_pcie_radio()) {
 		return ENXIO;
 	}
 	mhi_pcie_ipcr_stop();
+	(void)PE_parse_boot_argn("pcie_warm", &warm, sizeof(warm));
+	if (warm == 0) {
+		/*
+		 * The card off and on, as cnss2 does: after the calibration a reset of the SoC alone leaves its boot loader
+		 * not taking the image (BHIe status stays 0x0fffffff). The controller and the link come up again as at the
+		 * start (pcie_power=1), and the endpoint gets its BAR0 and MSI again. pcie_warm=1: the SoC reset alone.
+		 */
+		struct mhi_pcie_windows windows = { parf, phy, dm_core, gcc, tlmm };
+
+		mhi_pcie_card_off(&windows);
+		link_up = ep_alive = false;
+		if (!mhi_pcie_power_up(&windows)) {
+			printf("pcie: the card's power-up for its second boot stopped\n");
+			return EIO;
+		}
+		show_link();
+		probe_endpoint();
+		if (!link_up || !ep_alive) {
+			printf("pcie: the card did not come back on the link\n");
+			return EIO;
+		}
+		config_window();
+		radio_card.bar0 = ep_bar0 & ~0xfu;
+		printf("pcie: the card is back on the link, BAR0 at %#x\n", radio_card.bar0);
+	}
 	if (!mhi_pcie_firmware(&radio_card) || !mhi_pcie_ipcr()) {
 		return EIO;
 	}

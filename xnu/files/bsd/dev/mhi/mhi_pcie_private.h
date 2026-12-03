@@ -24,6 +24,7 @@ struct mhi_pcie_card {
 int mhi_pcie_say(const char *format, ...) __printflike(1, 2);
 void mhi_pcie_pause(const char *what);
 bool mhi_pcie_power_up(const struct mhi_pcie_windows *windows);
+void mhi_pcie_card_off(const struct mhi_pcie_windows *windows);
 bool mhi_pcie_firmware(const struct mhi_pcie_card *card);
 bool mhi_pcie_ipcr(void);
 void mhi_pcie_ipcr_stop(void);                  /* before a second boot of the firmware */
