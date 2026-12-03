@@ -287,6 +287,60 @@ find_channel(struct peripheral *p, uint32_t channels)
 #include "annibale_reboot_probe.inc"
 #include "annibale_pon_log.inc"
 
+/*
+ * pin_dump=N: N seconds into the watching, every pin as it is set up, to set beside what Android leaves (its
+ * /sys/kernel/debug/gpio and the PMICs' regmaps): the SoC's TLMM pins Android reads (not 36-39, 48-51 and 74,
+ * which are not the kernel's), their config and in/out registers; and every GPIO of the PMICs on the bus, registers
+ * 0x04-0x05, 0x08, 0x10-0x11 and 0x40-0x47. Reads only.
+ */
+#define DUMP_TLMM_PHYS          0x0f100000UL
+#define DUMP_TLMM_PINS          215
+static const uint32_t dump_tlmm_pins[7] = {
+	0xffffffffu, 0xfff0ff0fu, 0xfffffbffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x007fffffu
+};
+
+static void
+pins_dump(uint32_t channels)
+{
+	static const struct { uint8_t sid, base, count; } pmics[] = {
+		{ 0x0, 0xb8, 6 }, { 0x1, 0x88, 12 }, { 0x3, 0x88, 8 }, { 0x5, 0x88, 8 }, { 0x6, 0x88, 8 },
+		{ 0x7, 0x88, 18 }, { 0x8, 0x88, 8 }, { 0x9, 0x88, 6 }, { 0xa, 0x88, 2 },
+	};
+	vm_offset_t tlmm = ml_io_map(DUMP_TLMM_PHYS, 0x1000UL * DUMP_TLMM_PINS);
+
+	for (uint32_t pin = 0; tlmm != 0 && pin < DUMP_TLMM_PINS; pin++) {
+		if (dump_tlmm_pins[pin / 32] & (1u << (pin % 32))) {
+			printf("pins: tlmm %3u cfg %08x io %08x\n", pin, rd(tlmm + 0x1000UL * pin), rd(tlmm + 0x1000UL * pin + 4));
+		}
+	}
+	for (unsigned i = 0; i < sizeof(pmics) / sizeof(pmics[0]); i++) {
+		for (unsigned n = 0; n < pmics[i].count; n++) {
+			struct peripheral p = { .name = "a PMIC GPIO" };
+			uint8_t id[2] = { 0 }, st[1] = { 0 }, rt[2] = { 0 }, cfg[8] = { 0 };
+			const char *problem;
+
+			p.ppid = (uint16_t)(pmics[i].sid << 8 | (pmics[i].base + n));
+			for (uint32_t c = 0; c < channels && !p.found; c++) {
+				if (((rd(arb_core + APID_MAP(c)) >> 8) & 0xfff) == p.ppid) {
+					p.found = true;
+					p.channel = (uint16_t)c;
+				}
+			}
+			if (!p.found) {
+				printf("pins: pmic sid %x gpio %2u: no channel\n", pmics[i].sid, n + 1);
+				continue;
+			}
+			problem = spmi_read(&p, 0x04, id, 2);
+			if (problem == NULL) problem = spmi_read(&p, 0x08, st, 1);
+			if (problem == NULL) problem = spmi_read(&p, 0x10, rt, 2);
+			if (problem == NULL) problem = spmi_read(&p, 0x40, cfg, 8);
+			printf("pins: pmic sid %x gpio %2u: %s %02x %02x | 08 %02x | 10 %02x %02x | 40 %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			    pmics[i].sid, n + 1, problem != NULL ? problem : "ok", id[0], id[1], st[0], rt[0], rt[1], cfg[0], cfg[1], cfg[2],
+			    cfg[3], cfg[4], cfg[5], cfg[6], cfg[7]);
+		}
+	}
+}
+
 /* ---- the two peripherals ------------------------------------------------------------------------- */
 
 /* every peripheral of these PMICs */
@@ -506,6 +560,7 @@ static void
 buttons_thread(void *parameter, __unused wait_result_t result)
 {
 	uint32_t steps = (uint32_t)(uintptr_t)parameter, version, channels;
+	uint32_t pin_dump_s = 0;
 	bool pon_known, pin_known;
 
 	printf("buttons: step 1: map the PMIC arbiter (%#lx, %#lx, %#lx) and read its version\n", ARB_CORE_PHYS, ARB_CNFG_PHYS,
@@ -574,8 +629,12 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 
 	printf("buttons: step 5: watching%s%s%s, every %u ms: power is the side button\n", power.usable ? " power" : "",
 	    volume_up.usable ? " volume-up" : "", volume_down.usable ? " volume-down" : "", POLL_MS);
+	PE_parse_boot_argn("pin_dump", &pin_dump_s, sizeof(pin_dump_s));
 	for (unsigned tick = 1;; tick++) {
 		buttons_poll();
+		if (pin_dump_s != 0 && tick == pin_dump_s * 1000 / POLL_MS) {
+			pins_dump(channels);
+		}
 		/* once early on as well: a short run is to say what the reads cost too */
 		if (tick % MINUTE_TICKS == 0 || tick == 10 * 1000 / POLL_MS) {
 			say_summary();
