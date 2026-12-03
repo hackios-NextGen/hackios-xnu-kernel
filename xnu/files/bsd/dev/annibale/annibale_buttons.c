@@ -288,16 +288,26 @@ find_channel(struct peripheral *p, uint32_t channels)
 #include "annibale_pon_log.inc"
 
 /*
- * pin_dump=N: N seconds into the watching, every pin as it is set up, to set beside what Android leaves (its
- * /sys/kernel/debug/gpio and the PMICs' regmaps): the SoC's TLMM pins Android reads (not 36-39, 48-51 and 74,
- * which are not the kernel's), their config and in/out registers; and every GPIO of the PMICs on the bus, registers
- * 0x04-0x05, 0x08, 0x10-0x11 and 0x40-0x47. Reads only.
+ * pin_dump=N: N seconds into the watching, the TLMM pins that Android leaves as outputs and no node of its device
+ * tree names (62, 63, 101, 150, 151, 154, 183: something other than its kernel sets them), with the Wi-Fi card's
+ * own (16, 18, 19) and the coex UART (148, 149), config and in/out registers, to set beside Android's
+ * /sys/kernel/debug/gpio. A dump of every pin reset the phone (some register is not ours to read), so only these.
+ * pin_pmic=1 also reads every GPIO of the PMICs (0x04-0x05, 0x08, 0x10-0x11, 0x40-0x47).
+ * pin_set=LIST, e.g. 62h63h154h183h101l150l151l: those pins made GPIO outputs at that level (2 mA, no pull), as
+ * Android has them, right after the first dump; then the pins are said again.
  */
 #define DUMP_TLMM_PHYS          0x0f100000UL
-#define DUMP_TLMM_PINS          215
-static const uint32_t dump_tlmm_pins[7] = {
-	0xffffffffu, 0xfff0ff0fu, 0xfffffbffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x007fffffu
-};
+static const uint8_t dump_tlmm_pins[] = { 16, 18, 19, 62, 63, 101, 148, 149, 150, 151, 154, 183 };
+
+static void
+pins_say(vm_offset_t tlmm, const char *when)
+{
+	for (unsigned i = 0; i < sizeof(dump_tlmm_pins); i++) {
+		uint32_t pin = dump_tlmm_pins[i];
+
+		printf("pins: %s tlmm %3u cfg %08x io %08x\n", when, pin, rd(tlmm + 0x1000UL * pin), rd(tlmm + 0x1000UL * pin + 4));
+	}
+}
 
 static void
 pins_dump(uint32_t channels)
@@ -306,12 +316,40 @@ pins_dump(uint32_t channels)
 		{ 0x0, 0xb8, 6 }, { 0x1, 0x88, 12 }, { 0x3, 0x88, 8 }, { 0x5, 0x88, 8 }, { 0x6, 0x88, 8 },
 		{ 0x7, 0x88, 18 }, { 0x8, 0x88, 8 }, { 0x9, 0x88, 6 }, { 0xa, 0x88, 2 },
 	};
-	vm_offset_t tlmm = ml_io_map(DUMP_TLMM_PHYS, 0x1000UL * DUMP_TLMM_PINS);
+	vm_offset_t tlmm = ml_io_map(DUMP_TLMM_PHYS, 0x1000UL * 192);
+	uint32_t pmic = 0;
+	char set[96] = "";
 
-	for (uint32_t pin = 0; tlmm != 0 && pin < DUMP_TLMM_PINS; pin++) {
-		if (dump_tlmm_pins[pin / 32] & (1u << (pin % 32))) {
-			printf("pins: tlmm %3u cfg %08x io %08x\n", pin, rd(tlmm + 0x1000UL * pin), rd(tlmm + 0x1000UL * pin + 4));
+	if (tlmm == 0) {
+		return;
+	}
+	pins_say(tlmm, "as found");
+	if (PE_parse_boot_argn("pin_set", set, sizeof(set)) && set[0] != '\0') {
+		for (const char *at = set; *at != '\0';) {
+			uint32_t pin = 0;
+			bool any = false;
+
+			while (*at >= '0' && *at <= '9') {
+				pin = pin * 10 + (uint32_t)(*at++ - '0');
+				any = true;
+			}
+			if (!any || (*at != 'h' && *at != 'l')) {
+				printf("pins: pin_set: cannot read \"%s\"\n", at);
+				break;
+			}
+			for (unsigned i = 0; i < sizeof(dump_tlmm_pins); i++) {
+				if (dump_tlmm_pins[i] == pin) {
+					wr(tlmm + 0x1000UL * pin + 4, *at == 'h' ? 2u : 0u);  /* the level first, then the output on */
+					wr(tlmm + 0x1000UL * pin, 1u << 9);                    /* GPIO, 2 mA, no pull, output */
+					printf("pins: pin_set: TLMM %u is an output, %s\n", pin, *at == 'h' ? "high" : "low");
+				}
+			}
+			at++;
 		}
+		pins_say(tlmm, "after pin_set");
+	}
+	if (!PE_parse_boot_argn("pin_pmic", &pmic, sizeof(pmic)) || pmic == 0) {
+		return;
 	}
 	for (unsigned i = 0; i < sizeof(pmics) / sizeof(pmics[0]); i++) {
 		for (unsigned n = 0; n < pmics[i].count; n++) {
@@ -337,6 +375,7 @@ pins_dump(uint32_t channels)
 			printf("pins: pmic sid %x gpio %2u: %s %02x %02x | 08 %02x | 10 %02x %02x | 40 %02x %02x %02x %02x %02x %02x %02x %02x\n",
 			    pmics[i].sid, n + 1, problem != NULL ? problem : "ok", id[0], id[1], st[0], rt[0], rt[1], cfg[0], cfg[1], cfg[2],
 			    cfg[3], cfg[4], cfg[5], cfg[6], cfg[7]);
+			delay_for_interval(20, NSEC_PER_MSEC);
 		}
 	}
 }
