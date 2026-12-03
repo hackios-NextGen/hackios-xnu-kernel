@@ -10,8 +10,14 @@
  * at, how fast a chain of adds runs, and every 30 s the temperatures. cpufreq=1 runs a governor for
  * each domain with a core of ours, every TICK_MS:
  *   - the busiest of its cores decides: the slowest level that would have left it 80% busy, at once
- *     when that is faster, and only after DOWN_MS of wanting less when it is slower;
- *   - a touch keeps it at BOOST_MHZ or faster for BOOST_MS;
+ *     when that is faster; when it is slower, after DOWN_MS of wanting less, and then DOWN_LEVELS
+ *     levels at most for every further DOWN_MS;
+ *   - a touch keeps it at BOOST_MHZ or faster for BOOST_MS.
+ *   On the K100 an application opened from a tap took 2-2.4 s to draw its first frames; with a 300
+ *   ms boost and a drop straight to the slowest level after 200 ms of light load, both clusters went
+ *   from 3072 MHz to 384/1017 MHz twice in the middle of one opening while the screen waited for the
+ *   application (no frame for 200 ms). The boost now lasts 1.5 s after the last touch, and the way
+ *   down from the top takes another 0.6-0.8 s;
  *   - never faster than cpufreq_mhz=N (default CEILING_MHZ) or the sustained frequency the firmware
  *     gives (its sustained level index names another level: 4320 MHz for 4089.6);
  *   - a thermal limit caps the level, moved a step at a time the way Linux's step_wise thermal
@@ -78,7 +84,8 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 
 #define TICK_MS                 50
 #define DOWN_MS                 200
-#define BOOST_MS                300
+#define DOWN_LEVELS             4
+#define BOOST_MS                1500
 #define BOOST_MHZ               2500            /* (2438 on the phone: the desktop's frame times at 3072 were no better) */
 #define CEILING_MHZ             3100
 #define BUSY_TARGET             800             /* thousandths */
@@ -763,8 +770,12 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 				perf_go(d, want, now, &level_since[d], boosts);
 			} else if (want < pd->now) {
 				pd->low_since = pd->low_since ? pd->low_since : now;
-				perf_go(d, now - pd->low_since >= down_abs ? want : pd->now, now, &level_since[d], boosts);
-				pd->low_since = pd->now == want ? 0 : pd->low_since;
+				if (now - pd->low_since >= down_abs) {
+					perf_go(d, pd->now > want + DOWN_LEVELS ? pd->now - DOWN_LEVELS : want, now, &level_since[d], boosts);
+					pd->low_since = pd->now == want ? 0 : now;
+				} else {
+					perf_go(d, pd->now, now, &level_since[d], boosts);
+				}
 			} else {
 				pd->low_since = 0;
 				perf_go(d, want, now, &level_since[d], boosts);
