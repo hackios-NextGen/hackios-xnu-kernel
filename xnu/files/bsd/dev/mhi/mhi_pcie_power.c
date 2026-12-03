@@ -746,6 +746,37 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 		}
 	}
 
+	{
+		/*
+		 * pcie_pins=LIST, e.g. 154h101l: TLMM pins made GPIO outputs at that level (2 mA, no pull) before the card
+		 * is powered, as Android has them; pins its device tree does not name, so nothing here would set them.
+		 * The REDMI K100 needs 154h: Android holds TLMM 154 (nav_gpio0) high, and while it is low (its reset state,
+		 * input with pull-down) the card hears nothing at 5150-5350 MHz -- an RF switch on the 5 GHz path, by the
+		 * look of it. Android's scan and this kernel's then agree within 2 dB on channels 36-165.
+		 */
+		char list[96] = "";
+
+		if (PE_parse_boot_argn("pcie_pins", list, sizeof(list)) && list[0] != '\0') {
+			for (const char *at = list; *at != '\0'; at++) {
+				uint32_t pin = 0;
+				bool any = false;
+
+				while (*at >= '0' && *at <= '9') {
+					pin = pin * 10 + (uint32_t)(*at++ - '0');
+					any = true;
+				}
+				if (!any || (*at != 'h' && *at != 'l') || pin >= 192 || pin == PIN_WLAN_EN || pin == PIN_PERST) {
+					printf("pcie: power: pcie_pins: cannot take \"%s\"\n", at);
+					break;
+				}
+				printf("pcie: power: pcie_pins: TLMM %u was cfg %#x io %#x; now an output, %s\n", pin, rd(PIN_CTL(pin)),
+				    rd(PIN_IO(pin)), *at == 'h' ? "high" : "low");
+				wr(PIN_IO(pin), *at == 'h' ? PIN_IO_OUT_HIGH : 0u);
+				wr(PIN_CTL(pin), 1u << 9);
+			}
+		}
+	}
+
 	mhi_pcie_pause("B: PERST and the card's enable driven low");
 	wr(PIN_IO(PIN_PERST), 0);
 	wr(PIN_CTL(PIN_PERST), CTL_OUT_LOW_2MA);
