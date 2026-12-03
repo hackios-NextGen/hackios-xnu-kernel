@@ -25,6 +25,7 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <kern/thread_call.h>
+#include <kern/clock.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
 
@@ -162,6 +163,35 @@ static uint32_t         gSurfacesGivenAgain;    /* for MiniIOSurfaceCost() */
 /* boot-arg surf_clear=0: kept memory is given out as it is (to see what the clearing costs; a surface is then not all zeroes) */
 static TUNABLE(uint32_t, gSurfaceClear, "surf_clear", 1);
 extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
+extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
+
+/*
+ * Boot-arg touch_lat=1: "tl: sw KIND PID NAME US ok|late at US" for each wait of a program's in
+ * this driver or in MiniM2Scaler that took 2 ms or more -- a shared event (event), a surface the
+ * GPU had not finished before IOSurfaceLock (lock), a whole M2 transform (m2) -- so a still
+ * picture can be matched with a program held up here, or cleared of it.
+ */
+static TUNABLE(uint32_t, gSurfaceWaitLines, "touch_lat", 0);
+
+void
+MiniIOSurfaceSlowWait(const char * kind, uint64_t began, bool ok)
+{
+	uint64_t now, ns, at;
+	char who[24] = "?";
+
+	if (!gSurfaceWaitLines) {
+		return;
+	}
+	now = mach_absolute_time();
+	absolutetime_to_nanoseconds(now - began, &ns);
+	if (ns < 2 * NSEC_PER_MSEC) {
+		return;
+	}
+	absolutetime_to_nanoseconds(now, &at);
+	proc_selfname(who, sizeof(who));
+	annibale_tl("tl: sw %s %d %s %llu %s at %llu\n", kind, proc_pid(current_proc()), who,
+	    (unsigned long long)(ns / 1000), ok ? "ok" : "late", (unsigned long long)(at / 1000));
+}
 
 void
 MiniIOSurfaceClearKept(void)

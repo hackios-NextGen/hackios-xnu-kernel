@@ -153,10 +153,15 @@ ufshc_power_busy(void)
 	uint64_t now;
 
 	if (!os_atomic_load(&ufs_bw_on, acquire)) {
+		uint64_t asked = mach_absolute_time();
+
 		lck_mtx_lock(&ufs_power_lock);
 		if (!ufs_bw_on) {
 			bool ok = ufshc_power_bandwidth(true);
 
+			/* (what the first request after an idle spell waits for the vote, its own and those
+			 * behind it: "tl: ub US ok at US") */
+			annibale_tl("tl: ub %llu %d at %llu\n", hc_us_since(asked), ok, hc_us_since(0));
 			os_atomic_store(&ufs_bw_on, true, release);
 			if (ufs_bw_ons++ == 0) {
 				hc_say("ufs: native: bandwidth asked (MODE_MAX peak %u KB/s on ufs-ddr, cpu-ufs enabled): %s\n",

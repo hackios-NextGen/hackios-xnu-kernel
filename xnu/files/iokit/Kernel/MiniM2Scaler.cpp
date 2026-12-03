@@ -15,6 +15,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <sys/systm.h>
+#include <kern/clock.h>
 #include <pexpert/pexpert.h>
 
 #include "MiniDrivers.h"
@@ -967,6 +968,7 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
 			return kIOReturnBadArgument;
 		}
 		uint32_t startGen = __atomic_load_n(&fAbortGen, __ATOMIC_ACQUIRE);
+		uint64_t began = mach_absolute_time();
 		const struct m2scaler_req * req = (const struct m2scaler_req *) args->structureInput;
 		if (!m2Aborted(&fAbortGen, startGen) && req->srcEventPort != 0 && req->srcEventWait != 0) {
 			(void) MiniIOSurfaceWaitSharedEvent(fTask, req->srcEventPort, req->srcEventWait, 1000);
@@ -1024,6 +1026,7 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
 				IOUserClient::sendAsyncResult64(ref, ret, &arg, 1);
 			}
 		}
+		MiniIOSurfaceSlowWait("m2", began, ret == kIOReturnSuccess);
 		return ret;
 	}
 

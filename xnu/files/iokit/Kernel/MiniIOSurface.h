@@ -125,6 +125,8 @@ void            MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t *
 void            MiniIOSurfaceClearKept(void);
 /* Wait, for so many milliseconds at most, until the GPU is done with a surface's pixels (AnnibaleGPU.cpp). */
 bool            MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds);
+/* With touch_lat=1, a "tl: sw" line for a wait of the calling program's begun at `began` that took 2 ms or more. */
+void            MiniIOSurfaceSlowWait(const char * kind, uint64_t began, bool ok);
 /*
  * True once GPU submissions are closed, by the backend after a fault or by AnnibaleGPU after a
  * failed wait or unmap: a surface the GPU has not finished by then never will be.

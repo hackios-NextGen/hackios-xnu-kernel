@@ -511,7 +511,10 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 		}
 		IOLockUnlock(gSurfaceLock);
 		if (waitSurface != NULL) {
-			(void) MiniIOSurfaceDrawn(waitSurface, 250);
+			uint64_t began = mach_absolute_time();
+			bool drawn = MiniIOSurfaceDrawn(waitSurface, 250);
+
+			MiniIOSurfaceSlowWait("lock", began, drawn);
 			MiniIOSurfaceDrop(waitSurface);
 		}
 	}

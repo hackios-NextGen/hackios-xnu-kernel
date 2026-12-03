@@ -415,6 +415,7 @@ IOSurfaceRootUserClient::waitSharedEventInTask(task_t task, mach_port_name_t por
 		return kIOReturnTimeout;
 	}
 	AbsoluteTime deadline = 0;
+	uint64_t began = mach_absolute_time();
 	bool bounded = timeoutMS < 3600000ULL;
 	if (bounded) {
 		clock_interval_to_deadline((uint32_t) timeoutMS, kMillisecondScale, &deadline);
@@ -430,6 +431,7 @@ IOSurfaceRootUserClient::waitSharedEventInTask(task_t task, mach_port_name_t por
 	bool ok = __atomic_load_n(slotPtr, __ATOMIC_ACQUIRE) >= target;
 	IOLockUnlock(gSharedEventLock);
 	right->release();
+	MiniIOSurfaceSlowWait("event", began, ok);
 	return ok ? kIOReturnSuccess : kIOReturnTimeout;
 }
 

@@ -252,21 +252,49 @@ tdump_micros(uint64_t absolute)
  * carry none, and on kernel-12377-flipwd9-b5r22 a dump's place in time had to be estimated from
  * the frame lines around it, which put it up to 180 ms off its actual window.
  */
+/*
+ * After those three, the two newest processes but the measurement's own (annsh, anntouch, sysctl,
+ * ps): an app that is opening is one of them, and the still pictures of an app opening on the
+ * K100 (0.3-0.8 s, all ending 1.7 s after the tap whatever the app) found backboardd and
+ * SpringBoard both waiting with nothing to do.
+ */
+static bool
+freeze_tool(const char *name)
+{
+	return strncmp(name, "ann", 3) == 0 || strcmp(name, "sysctl") == 0 || strcmp(name, "ps") == 0;
+}
+
 static void
 freeze_dump(void)
 {
 	static const char *const names[] = { "backboardd", "SpringBoard", "input26-service" };
+	int newest[2] = { 0, 0 };
 
 	annibale_tl("tl: tdump mark at %llu begin\n", (unsigned long long)tdump_micros(mach_absolute_time()));
 	for (int pid = 1; pid < 2000; pid++) {
 		char name[32] = "";
+		bool named = false;
 
 		proc_name(pid, name, sizeof(name));
 		for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 			if (strcmp(name, names[i]) == 0) {
 				printf("freeze: %s pid %d\n", name, pid);
 				annibale_thread_dump_pid(pid);
+				named = true;
 			}
+		}
+		if (!named && name[0] != '\0' && !freeze_tool(name)) {
+			newest[1] = newest[0];
+			newest[0] = pid;
+		}
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		char name[32] = "";
+
+		if (newest[i] != 0) {
+			proc_name(newest[i], name, sizeof(name));
+			printf("freeze: %s pid %d (newest)\n", name, newest[i]);
+			annibale_thread_dump_pid(newest[i]);
 		}
 	}
 	annibale_tl("tl: tdump mark at %llu end\n", (unsigned long long)tdump_micros(mach_absolute_time()));
